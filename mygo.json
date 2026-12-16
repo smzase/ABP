@@ -11,5 +11,6 @@
   "frontendDist": "dist",
   "bindings": "src/renderer/src/mygo.ts",
   "out": "build",
-  "linux": { "maintainer": "smzase <clsmzase@gmail.com>" }
+  "resourcesExclude": ["icon.png"],
+  "linux": { "maintainer": "smzase <clsmzase@gmail.com>", "formats": ["deb", "rpm"] }
 }

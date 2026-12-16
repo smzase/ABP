@@ -46,8 +46,10 @@ npm run probe
 | --- | --- |
 | `npm run pack:win` | `build/windows-amd64/` 下的独立程序和 NSIS 安装包 |
 | `npm run pack:mac` | `build/darwin-universal/` 下的通用 `.app`，在 macOS 上可生成 DMG |
-| `npm run pack:linux` | `build/linux-amd64/` 下的程序、tar.gz、DEB、RPM 与 PKGBUILD |
+| `npm run pack:linux` | `build/linux-amd64/` 下的程序、tar.gz、DEB 与 RPM |
 
-跨平台编译示例为 `npm run build -- -platform darwin/universal,linux/amd64 -skip-dmg`。macOS 分发签名、公证和 DMG 打包需要相应的构建环境。GitHub Actions 中的 Build Artifacts 工作流可手动触发，产物保存在工作流中。
+跨平台编译示例为 `npm run build -- -platform darwin/universal,linux/amd64 -skip-dmg`。macOS 分发签名、公证和 DMG 打包需要相应的构建环境。
+
+在 GitHub Actions 手动运行 Build Artifacts 后，可按平台和架构直接下载单个文件，无需解压。Windows 提供独立程序和安装包，macOS 提供通用 DMG，Linux 提供独立程序、DEB 和 RPM。Linux 独立程序下载后需用 `chmod +x` 授予执行权限。
 
 调试时可用绝对路径 `ABP_DATA_DIR` 指定独立数据目录。`ABP_OFFLINE=1` 禁止服务请求并用静态页面测试仪表盘和登录取消，建议配合临时目录使用。Windows 可用 `ANIBT_DISABLE_GPU=1` 禁用 WebView2 硬件加速。`ABP_DEBUG=1` 将启动与崩溃日志写到系统临时目录下的 `abp-crash.log`。
