@@ -117,8 +117,12 @@ func TestMoveAndRetry(test *testing.T) {
 	mustSucceed(test, err)
 	reopened := &Storage{}
 	mustSucceed(test, reopened.init(root))
-	if reopened.Dir() != target {
-		test.Fatal("data-location.json did not select migrated directory")
+	targetInfo, err := os.Stat(target)
+	mustSucceed(test, err)
+	reopenedInfo, err := os.Stat(reopened.Dir())
+	mustSucceed(test, err)
+	if !os.SameFile(reopenedInfo, targetInfo) {
+		test.Fatalf("data-location.json selected %q, want %q", reopened.Dir(), target)
 	}
 	pool.storage = reopened
 	data, err := pool.Restore("rec")
