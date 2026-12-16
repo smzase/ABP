@@ -1,0 +1,55 @@
+name: Build Artifacts
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            target: windows/amd64
+            artifact: windows-amd64
+          - os: windows-11-arm
+            target: windows/arm64
+            artifact: windows-arm64
+          - os: macos-15
+            target: darwin/universal
+            artifact: darwin-universal
+          - os: ubuntu-24.04
+            target: linux/amd64
+            artifact: linux-amd64
+          - os: ubuntu-24.04-arm
+            target: linux/arm64
+            artifact: linux-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: go vet .
+      - run: npm test
+      - run: npm run build -- -platform ${{ matrix.target }}
+      - if: runner.os == 'Windows'
+        run: npm run smoke -- "build/${{ matrix.artifact }}/AniBT Publish.exe"
+      - if: runner.os == 'Windows'
+        run: npm run probe -- "build/${{ matrix.artifact }}/AniBT Publish.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ABP-${{ matrix.artifact }}
+          path: build/${{ matrix.artifact }}/
+          if-no-files-found: error

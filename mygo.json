@@ -1,0 +1,15 @@
+{
+  "name": "AniBT Publish",
+  "slug": "anibt-publish",
+  "identifier": "net.anibt.publish",
+  "version": "0.1.0",
+  "publisher": "smzase",
+  "license": "MIT",
+  "devUrl": "http://localhost:5173",
+  "devCommand": "npm run dev:web",
+  "buildCommand": "npm run build:web",
+  "frontendDist": "dist",
+  "bindings": "src/renderer/src/mygo.ts",
+  "out": "build",
+  "linux": { "maintainer": "smzase <clsmzase@gmail.com>" }
+}

@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { sealSecrets, openSecrets } from '../src/shared/secrets-crypto.ts'
+
+const fresh = process.argv.includes('--fresh')
+const executable = process.argv.slice(2).find(value => value !== '--fresh') || 'build/windows-amd64/AniBT Publish.exe'
+const server = createServer().listen(0, '127.0.0.1')
+await once(server, 'listening')
+const port = server.address().port
+await new Promise(resolve => server.close(resolve))
+const directory = await mkdtemp(join(tmpdir(), 'abp-probe-'))
+const config = join(directory, 'config.json')
+const secrets = join(directory, 'secrets.json')
+if (!fresh) {
+  await writeFile(config, JSON.stringify({ settings: { locale: 'zh-TW' }, groups: [{ id: 'demo', name: 'Probe' }], anibtWebAccount: {} }))
+  await writeFile(secrets, JSON.stringify(sealSecrets({ demo: 'probe-key', 'anibtWeb/username': 'test@example.invalid',
+    'anibtWeb/cookies': JSON.stringify([{ name: 'abp-probe', value: 'sample', domain: 'anibt.net', path: '/', secure: true, httpOnly: true }]) })))
+}
+const child = spawn(resolve(executable), [], {
+  stdio: 'inherit', env: { ...process.env, ABP_OFFLINE: '1', ABP_DATA_DIR: directory,
+    WEBVIEW2_USER_DATA_FOLDER: join(directory, 'webview'), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` }
+})
+const exited = once(child, 'exit')
+const errors = []
+async function waitFor(check, description) {
+  const start = Date.now()
+  while (Date.now() - start < 18000) {
+    if (child.exitCode != null) throw new Error(`Application exited with ${child.exitCode}`)
+    const result = await check()
+    if (result) return result
+    await sleep(120)
+  }
+  throw new Error(`Timed out waiting for ${description}`)
+}
+
+async function connect(match) {
+  const page = await waitFor(async () => {
+    const pages = await fetch(`http://127.0.0.1:${port}/json/list`).then(res => res.json()).catch(() => [])
+    return pages.find(item => item.type === 'page' && match(item))
+  }, 'WebView2')
+  console.log('WebView2', page.url)
+  const socket = new WebSocket(page.webSocketDebuggerUrl)
+  await once(socket, 'open')
+  const pending = new Map()
+  let sequence = 0
+  socket.onmessage = event => {
+    const { method, id, params, result, error } = JSON.parse(event.data)
+    if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text)
+    if (method === 'Log.entryAdded' && params.entry.level === 'error') console.error(params.entry.url, params.entry.text)
+    pending.get(id)?.({ result, error })
+    pending.delete(id)
+  }
+  async function send(method, params) {
+    const id = ++sequence
+    const reply = new Promise(resolve => pending.set(id, resolve))
+    socket.send(JSON.stringify({ id, method, params }))
+    const { result, error } = await Promise.race([reply, sleep(12000, null, { ref: false }).then(() => { throw new Error(`Timeout ${method}`) })])
+    if (error) throw new Error(error.message)
+    return result
+  }
+  await send('Runtime.enable')
+  await send('Log.enable')
+  return async expression => {
+    const response = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (response.exceptionDetails) throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text)
+    return response.result.value
+  }
+}
+
+let evaluate
+let menu
+async function run() {
+  evaluate = await connect(page => page.url !== 'about:blank' && !page.url.includes('dashboard-menu'))
+  await waitFor(() => evaluate(`!!document.querySelector('aside nav')`), 'Vue startup')
+  assert.equal(await evaluate('window.api.getConfigDir()'), directory)
+  assert.equal(await evaluate('window.api.listFonts().then(names => names.length > 0)'), true)
+  assert.equal(await evaluate('innerWidth >= 940 && innerHeight >= 560'), true)
+  if (fresh) {
+    await waitFor(() => evaluate(`!!document.querySelector('main .border-dashed')`), 'empty queue')
+    await evaluate(`setTimeout(() => window.api.closeWindow(), 20)`)
+    await Promise.race([exited, sleep(8000, null, { ref: false }).then(() => { throw new Error('Close timeout') })])
+    const saved = JSON.parse(await readFile(config, 'utf8'))
+    assert.equal(saved.settings.publishMode, 'anibt')
+    assert.equal(saved.settings.proxy.mode, 'system')
+    assert.equal(saved.settings.appearance.mode, 'light')
+    assert.deepEqual(saved.groups, [])
+    assert.deepEqual(errors, [])
+    assert.equal(child.exitCode, 0)
+    console.log('OK fresh profile, defaults and shutdown')
+    return
+  }
+  const cookieNames = () => evaluate(`window.api.checkAnibtWeb().then(res => res.cookies.map(item => item.name))`)
+  assert.ok((await cookieNames()).includes('abp-probe'))
+  const info = 'd6:lengthi123e4:name8:test.mkve'
+  const meta = await evaluate(`window.api.addTorrentBytes('test.torrent', new TextEncoder().encode('d4:info${info}e'))`)
+  assert.equal(meta.infoHashHex, createHash('sha1').update(info).digest('hex'))
+  assert.equal(meta.totalSize, 123)
+  const payload = { recordId: 'retry', torrentToken: meta.token, torrentFileName: 'test.torrent', groupId: 'demo',
+    title: 'Fixture', descriptionMd: 'Sample', sites: ['anibt', 'mikan', 'nyaa', 'acgnxAsia', 'acgnxGlobal', 'acgrip'],
+    bgmId: 123, mikanBangumiId: null, language: ['CHS'], subtitle: 'NONE', resolution: '1080P', format: 'MKV',
+    version: 'v1', episodeKey: '01', nyaaCategory: '1_3', nyaaInformation: '', nyaaHidden: false, nyaaRemake: false }
+  const result = await evaluate(`window.api.localPublish(${JSON.stringify(payload)})`)
+  assert.deepEqual(result.sites.map(item => item.site), payload.sites)
+  for (const item of result.sites) {
+    assert.equal(item.ok, false)
+    assert.match(item.error, item.site === 'nyaa' ? /nyaa.tracker.wf/ : /offline test/)
+  }
+  const archived = join(directory, 'pending-torrents', 'retry.torrent')
+  assert.equal(await readFile(archived, 'utf8'), `d4:info${info}e`)
+  await evaluate(`window.api.removeTorrent('${meta.token}')`)
+  const retry = await evaluate(`window.api.localPublish(${JSON.stringify({ ...payload, torrentToken: undefined, sites: ['mikan'] })})`)
+  assert.match(retry.sites[0].error, /offline test/)
+  await evaluate(`window.api.removeLocalArchive('retry')`)
+  await assert.rejects(readFile(archived), { code: 'ENOENT' })
+  console.log('OK offline publishing, failure isolation and retry')
+  for (const route of ['templates', 'accounts', 'records', 'settings', 'anibt-web-account', 'anibt-dashboard', 'publish']) {
+    await evaluate(`window.previousView = document.querySelector('main').firstElementChild; location.hash = '#/${route}'`)
+    await waitFor(() => evaluate(`location.hash === '#/${route}' && document.querySelector('main').firstElementChild && document.querySelector('main').firstElementChild !== window.previousView`), route)
+    if (route === 'anibt-web-account') {
+      assert.equal(await evaluate(`document.querySelector('#anibt-web-email').value`), 'test@example.invalid')
+      await evaluate(`(() => {
+        const password = document.querySelector('#anibt-web-password')
+        password.value = 'sample-password'
+        password.dispatchEvent(new Event('input', { bubbles: true }))
+      })()`)
+      await evaluate(`document.querySelector('[data-probe="web-login"]').click()`)
+      const login = await connect(page => page.title === 'Offline login')
+      assert.equal(await login('typeof window.api'), 'undefined')
+      assert.equal(await login('location.pathname + location.search'), '/zh-hant/auth/sign-in?redirectTo=%2Fzh-hant%2Fgroups')
+      await evaluate(`window.api.setAnibtWebLocale('en')`)
+      await waitFor(() => login(`location.pathname + location.search === '/en/auth/sign-in?redirectTo=%2Fen%2Fgroups'`).catch(() => false), 'localized login')
+      await evaluate(`window.api.setAnibtWebLocale('zh-TW')`)
+      await waitFor(() => login(`location.pathname === '/zh-hant/auth/sign-in'`).catch(() => false), 'restored login')
+      await evaluate(`document.querySelector('[data-probe="web-login-cancel"]').click()`)
+      await waitFor(() => evaluate(`!document.querySelector('[data-probe="web-login-cancel"]')`), 'login cancellation')
+    }
+    if (route === 'anibt-dashboard') {
+      const dashboard = await connect(page => page.title === 'Offline dashboard')
+      await waitFor(() => dashboard(`document.visibilityState === 'visible' && innerWidth > 500 && innerHeight > 400`), 'dashboard layout')
+      await waitFor(() => evaluate(`document.querySelector('[data-probe="dashboard-host"]').childElementCount === 0`), 'dashboard ready')
+      assert.equal(await dashboard('typeof window.api'), 'undefined')
+      assert.equal(await dashboard('location.pathname'), '/zh-hant/groups')
+      await evaluate(`window.api.setAnibtDashboardTheme('dark')`)
+      assert.equal(await dashboard(`document.documentElement.classList.contains('dark') && localStorage.theme === 'dark'`), true)
+      await evaluate(`window.api.setAnibtDashboardTheme('light')`)
+      assert.equal(await dashboard(`document.documentElement.classList.contains('light')`), true)
+      assert.ok((await cookieNames()).includes('abp-probe'))
+      await evaluate(`document.querySelector('[data-probe="sidebar-language"]').click()`)
+      menu = await connect(page => page.url.includes('dashboard-menu.html'))
+      await waitFor(() => menu(`!!document.querySelector('[data-phase="open"]') && innerWidth >= 128`), 'menu layout')
+      assert.equal(await menu('typeof window.api'), 'undefined')
+      await dashboard(`history.replaceState(null, '', '/zh-hant/groups/demo/sync?tab=2')`)
+      for (const [locale, prefix, cookie] of [['en', '/en', 'en'], ['zh-CN', '', 'zh'], ['zh-TW', '/zh-hant', 'zh-Hant']]) {
+        await menu(`document.querySelector('[data-locale="${locale}"]').click()`)
+        await waitFor(() => evaluate(`document.documentElement.lang === '${locale}'`), `menu action ${locale}`)
+        await waitFor(() => dashboard(`document.title === 'Offline dashboard' && location.pathname + location.search === '${prefix}/groups/demo/sync?tab=2' && document.cookie.split('; ').includes('PARAGLIDE_LOCALE=${cookie}')`).catch(() => false), `dashboard URL ${locale}`)
+      }
+      await dashboard(`window.localeTest = 'unchanged'`)
+      await menu(`document.querySelector('[data-locale="zh-TW"]').click()`)
+      await sleep(350)
+      assert.equal(await dashboard('window.localeTest'), 'unchanged')
+      console.log('OK language prefixes, login redirect and dashboard location')
+      await menu(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`)
+      await waitFor(() => menu(`!!document.querySelector('[data-phase="closed"]')`), 'menu closing')
+      assert.ok((await cookieNames()).includes('abp-probe'))
+    }
+    console.log('OK', route)
+  }
+  assert.deepEqual(errors, [])
+  assert.ok((await cookieNames()).includes('abp-probe'))
+  await evaluate(`document.querySelector('[data-publish-mode="local"]').click(); setTimeout(() => window.api.closeWindow(), 20)`)
+  await Promise.race([exited, sleep(8000, null, { ref: false }).then(() => { throw new Error('Close timeout') })])
+  assert.equal(child.exitCode, 0)
+  const raw = await readFile(config, 'utf8')
+  assert.equal(JSON.parse(raw).settings.publishMode, 'local')
+  assert.doesNotMatch(raw, /probe-key|test@example|abp-probe|sample-password/)
+  const saved = openSecrets(JSON.parse(await readFile(secrets, 'utf8')))
+  assert.equal(saved['demo/anibt/apiKey'], 'probe-key')
+  assert.equal(saved['anibtWeb/username'], 'test@example.invalid')
+  assert.equal(saved['anibtWeb/password'], 'sample-password')
+  assert.ok(JSON.parse(saved['anibtWeb/cookies']).some(cookie => cookie.name === 'abp-probe' && cookie.value === 'sample'))
+  console.log('OK encrypted settings, cookies, close and save')
+}
+
+try {
+  await run()
+} catch (error) {
+  console.error(errors)
+  if (menu && child.exitCode == null) console.error(await menu(`[innerWidth,innerHeight,document.visibilityState,document.querySelector('[data-phase]')?.dataset.phase,document.body.innerText,typeof window.dashboardMenu]`).catch(String))
+  if (evaluate && child.exitCode == null) console.error(await evaluate(`[innerWidth,innerHeight,location.href,document.body?.innerText.slice(0,320)]`).catch(String))
+  throw error
+} finally {
+  if (child.exitCode == null) child.kill()
+  await rm(directory, { recursive: true, force: true, maxRetries: 12, retryDelay: 200 })
+}
