@@ -178,18 +178,22 @@ func (jar *browserJar) seed(values []Cookie) error {
 		}
 		desired[identity{item.Name, item.Domain, cookie.Path}] = cookie
 	}
+	var obsolete []mygo.Cookie
 	for _, old := range current {
 		key := identity{old.Name, old.Domain, old.Path}
 		if next, ok := desired[key]; !ok {
-			if err := jar.session.Cookies.Delete(old); err != nil {
-				return err
-			}
+			obsolete = append(obsolete, old)
 		} else if old.Value == next.Value && old.Expires.Equal(next.Expires) && old.Secure == next.Secure && old.HTTPOnly == next.HTTPOnly && old.SameSite == next.SameSite {
 			delete(desired, key)
 		}
 	}
 	for _, cookie := range desired {
-		if err := jar.session.Cookies.Set(cookie); err != nil {
+		if err := jar.session.Cookies.Set(cookie); err != nil && !strings.HasPrefix(err.Error(), "mygo: cookies: invalid ") {
+			return err
+		}
+	}
+	for _, old := range obsolete {
+		if err := jar.session.Cookies.Delete(old); err != nil {
 			return err
 		}
 	}

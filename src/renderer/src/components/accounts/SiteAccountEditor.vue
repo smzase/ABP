@@ -56,6 +56,12 @@ const captchaCode = computed({
 })
 const captchaImage = computed(() => captchaImages.value[resultKey.value] ?? '')
 const captchaLoading = computed(() => captchaLoadingSites.value[resultKey.value] === true)
+const accountBusy = computed(() => checking.value || loggingIn.value || clearing.value || captchaLoading.value)
+
+function resetCaptcha(key: string): void {
+  delete captchaImages.value[key]
+  delete captchaCodes.value[key]
+}
 
 function syncMikanIdText(): void {
   subtitleGroupIdText.value = account.value?.subtitleGroupId == null ? '' : String(account.value.subtitleGroupId)
@@ -144,15 +150,15 @@ function applyLoginResult(current: NonNullable<typeof account.value>, response: 
 }
 
 async function loadDmhyCaptcha(reportError = true): Promise<boolean> {
-  if (!account.value || props.site !== 'dmhy') return false
+  if (!account.value || props.site !== 'dmhy' || captchaLoading.value) return false
   const key = resultKey.value
   const current = account.value
+  resetCaptcha(key)
   captchaLoadingSites.value[key] = true
   try {
     const response = await window.api.getDmhyCaptcha(props.groupId, toPlain(current))
     if (response.ok && response.dataUrl) {
       captchaImages.value[key] = response.dataUrl
-      captchaCodes.value[key] = ''
       return true
     }
     if (reportError) {
@@ -168,11 +174,11 @@ async function loadDmhyCaptcha(reportError = true): Promise<boolean> {
 }
 
 async function loginWithCredentials(): Promise<void> {
-  if (!account.value) return
+  if (!account.value || accountBusy.value || !account.value.username.trim() || !account.value.password) return
   const site = props.site
   const key = resultKey.value
   const current = account.value
-  if (site === 'dmhy' && !captchaCode.value.trim()) {
+  if (site === 'dmhy' && (!captchaImage.value || !captchaCode.value.trim())) {
     if (!captchaImage.value && !(await loadDmhyCaptcha())) return
     results.value[key] = { ok: false, verified: true, text: t('accounts.captchaRequired') }
     return
@@ -188,8 +194,8 @@ async function loginWithCredentials(): Promise<void> {
     )
     applyLoginResult(current, response, key)
     if (site === 'dmhy') {
-      captchaCodes.value[key] = ''
-      if (!response.ok) await loadDmhyCaptcha(false)
+      resetCaptcha(key)
+      if (!response.ok && key === resultKey.value) await loadDmhyCaptcha(false)
     }
   } catch (error) {
     results.value[key] = { ok: false, verified: true, text: String(error) }
@@ -205,8 +211,9 @@ async function openWebLogin(): Promise<void> {
   const current = account.value
   loggingInSites.value[key] = true
   results.value[key] = null
+  resetCaptcha(key)
   try {
-    applyLoginResult(current, await window.api.openSiteLogin(props.groupId, site, toPlain(current)))
+    applyLoginResult(current, await window.api.openSiteLogin(props.groupId, site, toPlain(current)), key)
   } catch (error) {
     results.value[key] = { ok: false, verified: true, text: String(error) }
   } finally {
@@ -216,11 +223,13 @@ async function openWebLogin(): Promise<void> {
 
 async function clearCookies(): Promise<void> {
   if (!account.value) return
+  const { groupId, site } = props
   const key = resultKey.value
   const current = account.value
   clearingSites.value[key] = true
   try {
-    await window.api.clearSiteCookies(props.groupId, props.site)
+    await window.api.clearSiteCookies(groupId, site)
+    resetCaptcha(key)
     current.cookies = []
     current.status = t('accounts.cookiesCleared')
     results.value[key] = { ok: true, verified: true, text: t('accounts.cookiesCleared') }
@@ -406,7 +415,7 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
           <button
             type="button"
             class="flex h-12 w-32 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md border bg-white text-xs text-muted-foreground transition-colors hover:bg-muted disabled:cursor-wait"
-            :disabled="captchaLoading"
+            :disabled="accountBusy"
             :aria-label="t('accounts.loadCaptcha')"
             data-probe="dmhy-captcha-image"
             @click="loadDmhyCaptcha()"
@@ -417,6 +426,7 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
           </button>
           <UiInput
             v-model="captchaCode"
+            :disabled="accountBusy"
             class="min-w-0 flex-1"
             :placeholder="t('accounts.captchaHint')"
             data-probe="dmhy-captcha-input"
@@ -426,7 +436,7 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
             <UiButton
               variant="outline"
               size="icon"
-              :disabled="captchaLoading"
+              :disabled="accountBusy"
               :aria-label="t('accounts.refreshCaptcha')"
               data-probe="dmhy-captcha-refresh"
               @click="loadDmhyCaptcha()"
@@ -440,17 +450,17 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
         <UiButton
           variant="outline"
           data-probe="site-credential-login"
-          :disabled="loggingIn || clearing || captchaLoading || !account.username.trim() || !account.password"
+          :disabled="accountBusy || !account.username.trim() || !account.password"
           @click="loginWithCredentials"
         >
           <Loader2 v-if="loggingIn" class="h-4 w-4 animate-spin" /><LogIn v-else class="h-4 w-4" />
           {{ loggingIn ? t('accounts.loggingIn') : t('accounts.login') }}
         </UiButton>
-        <UiButton variant="outline" data-probe="site-open-login" :disabled="loggingIn || clearing" @click="openWebLogin">
+        <UiButton variant="outline" data-probe="site-open-login" :disabled="accountBusy" @click="openWebLogin">
           <ExternalLink class="h-4 w-4" />
           {{ t('accounts.openLogin') }}
         </UiButton>
-        <UiButton variant="outline" data-probe="site-clear-cookies" :disabled="loggingIn || clearing" @click="clearCookies">
+        <UiButton variant="outline" data-probe="site-clear-cookies" :disabled="accountBusy" @click="clearCookies">
           <Loader2 v-if="clearing" class="h-4 w-4 animate-spin" /><Trash2 v-else class="h-4 w-4" />
           {{ t('accounts.clearCookies') }}
         </UiButton>
@@ -461,7 +471,7 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
     </template>
 
     <div class="flex items-center gap-3 border-t pt-3">
-      <UiButton variant="outline" :disabled="checking" @click="check">
+      <UiButton variant="outline" :disabled="accountBusy" @click="check">
         <Loader2 v-if="checking" class="h-4 w-4 animate-spin" />
         {{ checking ? t('accounts.checking') : t('accounts.checkNow') }}
       </UiButton>

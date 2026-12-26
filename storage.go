@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -196,21 +195,30 @@ func transferSecrets(doc Document, secrets map[string]string, saving bool) {
 type Storage struct {
 	mu                sync.Mutex
 	root, dir, picked string
+	unmatched         map[string]string
 }
 
 func defaultDirectory() (string, error) {
 	if test := os.Getenv("ABP_DATA_DIR"); filepath.IsAbs(test) {
 		return test, nil
 	}
-	if runtime.GOOS == "windows" {
-		base, err := mygo.App.Path(mygo.PathDocuments)
-		return filepath.Join(base, "AniBT Publish"), err
+	return platformDirectory()
+}
+
+func selectDataRoot(preferred, legacy string) (string, error) {
+	if preferred == legacy {
+		return preferred, nil
 	}
-	base, err := os.UserConfigDir()
-	if runtime.GOOS == "darwin" {
-		return filepath.Join(base, "AniBT Publish"), err
+	for _, root := range []string{preferred, legacy} {
+		for _, name := range []string{"data-location.json", "config.json", "secrets.json", "pending-torrents"} {
+			if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
+				return root, nil
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return "", err
+			}
+		}
 	}
-	return filepath.Join(base, "anibt-publish"), err
+	return preferred, nil
 }
 
 type locator struct {
@@ -271,6 +279,32 @@ func (store *Storage) read(name string) ([]byte, error) {
 	return data, err
 }
 
+func inspectGroups(doc Document, secrets map[string]string) (map[string]string, bool) {
+	groups, valid := doc["groups"].([]any)
+	ids := make(map[string]bool, len(groups))
+	for _, item := range groups {
+		group := object(item)
+		id, _ := group["id"].(string)
+		if id == "" || ids[id] {
+			valid = false
+			delete(group, "id")
+			continue
+		}
+		ids[id] = true
+	}
+	unmatched := map[string]string{}
+	for key, value := range secrets {
+		if ids[key] || strings.HasPrefix(key, "anibtWeb/") {
+			continue
+		}
+		id, _, _ := strings.Cut(key, "/")
+		if !ids[id] {
+			unmatched[key] = value
+		}
+	}
+	return unmatched, valid
+}
+
 func (store *Storage) Load() (Document, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -279,14 +313,7 @@ func (store *Storage) Load() (Document, error) {
 		return nil, err
 	}
 	var doc Document
-	if raw != nil && json.Unmarshal(raw, &doc) != nil {
-		if err = store.backup("config.json", raw); err != nil {
-			return nil, err
-		}
-		doc = nil
-	}
-	missing := doc == nil
-	if missing {
+	if raw == nil || json.Unmarshal(raw, &doc) != nil || doc == nil {
 		doc = Document{}
 	}
 	encrypted, err := store.read("secrets.json")
@@ -296,18 +323,22 @@ func (store *Storage) Load() (Document, error) {
 	var values map[string]string
 	if encrypted != nil {
 		values, err = openSecrets(encrypted)
-		if err != nil || missing {
-			if err = store.backup("secrets.json", encrypted); err != nil {
+	}
+	unmatched, valid := inspectGroups(doc, values)
+	if err != nil || !valid {
+		suffix := fmt.Sprintf(".broken-%d.json", time.Now().UnixNano())
+		for name, original := range map[string][]byte{"config.json": raw, "secrets.json": encrypted} {
+			if original == nil {
+				continue
+			}
+			if err := atomicWrite(filepath.Join(store.dir, name+suffix), original); err != nil {
 				return nil, err
 			}
 		}
 	}
+	store.unmatched = unmatched
 	transferSecrets(doc, values, false)
 	return doc, nil
-}
-
-func (store *Storage) backup(name string, raw []byte) error {
-	return atomicWrite(filepath.Join(store.dir, fmt.Sprintf("%s.broken-%d.json", name, time.Now().UnixMilli())), raw)
 }
 
 func (store *Storage) Save(doc Document, target string) (string, error) {
@@ -316,16 +347,14 @@ func (store *Storage) Save(doc Document, target string) (string, error) {
 	if target != "" && target != store.picked {
 		return "", errors.New("请先选择数据目录")
 	}
-	groups, ok := doc["groups"].([]any)
-	if !ok {
+	unmatched, valid := inspectGroups(doc, store.unmatched)
+	if !valid {
 		return "", errors.New("无效的发布组配置")
 	}
-	for _, item := range groups {
-		if id, _ := object(item)["id"].(string); id == "" {
-			return "", errors.New("缺少发布组 ID")
-		}
-	}
 	secrets := map[string]string{}
+	for key, value := range unmatched {
+		secrets[key] = value
+	}
 	transferSecrets(doc, secrets, true)
 	encrypted, err := sealSecrets(secrets)
 	if err != nil {
@@ -341,6 +370,7 @@ func (store *Storage) Save(doc Document, target string) (string, error) {
 	if err = atomicWrite(filepath.Join(store.dir, "config.json"), config); err != nil {
 		return "", err
 	}
+	store.unmatched = unmatched
 	if target != "" {
 		store.picked = ""
 		err = store.move(target)
@@ -379,6 +409,13 @@ func containsPath(parent, child string) bool {
 func (store *Storage) move(target string) error {
 	if !filepath.IsAbs(target) {
 		return errors.New("请使用绝对路径")
+	}
+	info, err := os.Lstat(filepath.Clean(target))
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+		return errors.New("请选择非链接的空目录")
 	}
 	source, err := filepath.EvalSymlinks(store.dir)
 	if err != nil {

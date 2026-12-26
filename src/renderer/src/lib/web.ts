@@ -8,16 +8,24 @@ import { cookies, delay, emptyAccount, ok } from './services.ts'
 const empty = { x: 0, y: 0, width: 0, height: 0 }
 let dashboardBounds = empty, loginBounds = empty
 let visible = false, challenge = false
-let generation = 0, identity = 0, dashboardGeneration = 0
+let identity = 0, dashboardGeneration = 0
+let login: { controller: AbortController; done: Promise<SiteLoginResult> } | undefined
+type PageName = 'dashboard' | 'login'
+type WebPage = { loading?: { locale: Locale } }
+const pages: Partial<Record<PageName, WebPage>> = {}
 let theme: ThemeMode = 'light'
 let locale: Locale = 'zh-CN'
 let agent = ''
+let savedCookies: AnibtWebAccount['cookies'] = []
+let sessionInit: Promise<void> | undefined
 let sessionReady = false
+let sessionVersion = 0
+let appliedLocale: Locale | undefined
 let pendingLocale = Promise.resolve()
 let navigation: DashboardNavigationState = { loggedIn: false, groupSlug: '', section: null, canGoBack: false, canGoForward: false }
 let activeMenu: DashboardMenuRequest | undefined
 let menuVisible = false, menuClosing = false
-let loginFailure = ''
+let loginFailure = '', loginDocument = 0, loginStarted = 0
 let dashboardFailure = ''
 let dashboardLoaded = false
 let lastUrl = ''
@@ -32,18 +40,41 @@ function signal<Value>() {
 }
 const height = signal<number>(), nav = signal<DashboardNavigationState>(), menuEvent = signal<DashboardMenuEvent>()
 
-export async function initWeb(data: AppData) {
+export function initWeb(data: AppData) {
   theme = data.settings.appearance.mode
   locale = data.settings.locale
-  agent = await Desktop.agent() || data.anibtWebAccount.userAgent
-  await Network.seed('', 'anibt', data.anibtWebAccount.cookies)
-  await Network.locale(locale)
-  sessionReady = true
+  agent = data.anibtWebAccount.userAgent
+  savedCookies = data.anibtWebAccount.cookies
+}
+
+async function ensureSession() {
+  if (sessionReady) return
+  sessionInit ??= (async () => {
+    const currentAgent = await Desktop.agent()
+    await Network.seed('', 'anibt', savedCookies)
+    do {
+      const next = locale
+      await Network.locale(next)
+      appliedLocale = next
+    } while (locale !== appliedLocale)
+    agent = currentAgent || agent
+    sessionReady = true
+  })().finally(() => { sessionInit = undefined })
+  await sessionInit
+}
+
+export async function readSessionCookies() {
+  if (!sessionReady) return
+  const version = sessionVersion
+  const current = await cookies('', 'anibt')
+  if (sessionVersion !== version || !current.length) return
+  savedCookies = current
+  return current
 }
 
 export async function mergeSession(data: AppData) {
-  if (!sessionReady) return
-  data.anibtWebAccount.cookies = await cookies('', 'anibt')
+  await readSessionCookies().catch(() => undefined)
+  data.anibtWebAccount.cookies = savedCookies
   data.anibtWebAccount.userAgent = agent
 }
 
@@ -66,6 +97,8 @@ async function discover(request: number) {
 
 async function checkAnibtWeb(): Promise<SiteLoginResult> {
   const request = ++identity
+  await ensureSession()
+  if (request !== identity) return { ok: false, cookies: savedCookies, userAgent: agent }
   let valid = false, message = '尚未登录。请点击登录，并在账号页完成“我是人类”验证。'
   try {
     const reply = await Network.sessionRequest('', 'anibt', 'check', { ...emptyAccount, userAgent: agent }, '')
@@ -73,13 +106,14 @@ async function checkAnibtWeb(): Promise<SiteLoginResult> {
     valid = hasAnibtWebSession(JSON.parse(reply.text))
     if (valid) message = 'AniBT 网页已登录'
   } catch (error) { message = `无法确认 AniBT 登录状态，请重试：${error}` }
+  if (identity === request) await readSessionCookies()
   if (identity === request) {
     navigation.loggedIn = valid
     if (!valid) navigation.groupSlug = ''
     else if (!navigation.groupSlug) void discover(request).catch(() => undefined)
     nav.emit(navigation)
   }
-  return { ok: valid, message, cookies: await cookies('', 'anibt'), userAgent: agent }
+  return { ok: valid && identity === request, message, cookies: savedCookies, userAgent: agent }
 }
 
 function locationChanged(state: PageState) {
@@ -120,10 +154,32 @@ async function inspectDashboard() {
   } catch { return } finally { inspecting = false }
 }
 setInterval(() => { void inspectDashboard() }, 300)
+
+function finishLoading(name: PageName, page: WebPage) {
+  const requested = page.loading?.locale
+  page.loading = undefined
+  if (requested && requested !== locale) {
+    void pendingLocale.then(() => switchPageLocale(name, page, locale)).catch(() => undefined)
+  }
+}
+
 events.pageUpdate.on(state => {
-  if (state.name === 'login') {
+  const name = state.name
+  if (name !== 'login' && name !== 'dashboard') return
+  const page = pages[name]
+  if (!page) return
+  if (state.event === 'loaded') finishLoading(name, page)
+  if (state.event === 'failed') page.loading = undefined
+  if (name === 'login') {
     if (state.event === 'failed') loginFailure = state.failure
-    if (state.event === 'navigate') { challenge = false; void Desktop.place('login', loginBounds, false, false) }
+    if (state.event === 'navigate') {
+      identity++
+      loginDocument++
+      loginStarted = Date.now()
+      loginFailure = ''
+      challenge = false
+      void Desktop.place('login', loginBounds, false, false)
+    }
   } else {
     if (state.event === 'failed') dashboardFailure = state.failure
     if (state.event === 'loaded' && isAnibtWebUrl(state.url)) {
@@ -132,84 +188,134 @@ events.pageUpdate.on(state => {
     }
     locationChanged(state)
     if (state.event === 'loaded' && !navigation.groupSlug) {
+      const request = identity
       void Desktop.inspect('dashboard', `Array.from(document.links,link=>link.href).slice(0,100)`).then(links => {
-        if (Array.isArray(links)) identify(links)
+        if (page === pages.dashboard && request === identity && Array.isArray(links)) identify(links)
       }).catch(() => undefined)
     }
   }
   if (state.event === 'loaded' || state.event === 'ready') void applyTheme(state.name)
 })
 
-async function reloadDashboard() {
-  const state = await Desktop.page('dashboard', 'state')
-  if (!state.name || !isAnibtWebUrl(state.url)) return
-  const auth = anibtPathname(new URL(state.url).pathname).startsWith('/auth/')
-  const target = auth ? dashboardDestinationUrl('home', '', locale) : localizedAnibtUrl(state.url, locale)
-  await Desktop.page('dashboard', target === state.url ? 'reload' : target)
+async function loadPage(name: PageName, url: string) {
+  const page: WebPage = pages[name] ??= {}
+  const previous = page.loading
+  const request = page.loading = { locale }
+  try {
+    const state = await Desktop.page(name, url)
+    if (page.loading === request && state.event === 'unchanged') {
+      if (previous) page.loading = previous
+      else finishLoading(name, page)
+    }
+    return state
+  } catch (error) {
+    if (page.loading === request) page.loading = previous
+    throw error
+  }
 }
 
-async function switchPageLocale(name: 'dashboard' | 'login', next: Locale) {
-  const revision = name === 'dashboard' ? dashboardGeneration : generation
+async function reloadDashboard(authOnly = false, signal?: AbortSignal) {
+  const page = pages.dashboard
+  if (!page || signal?.aborted) return
+  const state = await Desktop.page('dashboard', 'state')
+  if (signal?.aborted || page !== pages.dashboard || !state.name || !isAnibtWebUrl(state.url)) return
+  const auth = anibtPathname(new URL(state.url).pathname).startsWith('/auth/')
+  if (authOnly && !auth) return
+  const target = auth ? dashboardDestinationUrl('home', '', locale) : localizedAnibtUrl(state.url, locale)
+  await loadPage('dashboard', target === state.url ? 'reload' : target)
+}
+
+async function switchPageLocale(name: PageName, page: WebPage | undefined, next: Locale) {
+  if (!page || page !== pages[name] || page.loading || next !== locale) return
   const state = await Desktop.page(name, 'state')
-  if (!state.name) return
+  if (!state.name || page !== pages[name]) return
   const current = await Desktop.inspect(name, 'location.href').catch(() => state.url)
-  if (next !== locale || revision !== (name === 'dashboard' ? dashboardGeneration : generation)) return
+  if (next !== locale || page !== pages[name] || page.loading) return
   if (typeof current !== 'string' || !isAnibtWebUrl(current)) return
   const target = localizedAnibtUrl(current, next)
-  if (target !== current) await Desktop.page(name, target)
+  if (target !== current) await loadPage(name, target)
 }
 
 async function cancelAnibtWebLogin() {
-  generation++
-  challenge = false
-  await Desktop.page('login', 'destroy')
+  if (!login) return
+  identity++
+  login.controller.abort()
+  await login.done
 }
 
-async function loginAnibtWeb(account: AnibtWebAccount, mode: ThemeMode, bounds: Bounds): Promise<SiteLoginResult> {
-  const request = ++generation
+function loginAnibtWeb(account: AnibtWebAccount, mode: ThemeMode, bounds: Bounds): Promise<SiteLoginResult> {
+  if (login) return login.done
+  const controller = new AbortController()
+  const cancelled = new Promise<SiteLoginResult>(resolve => {
+    controller.signal.addEventListener('abort', () => {
+      resolve({ ok: false, message: '已取消登录，尚未完成登录验证', cookies: savedCookies, userAgent: agent })
+    }, { once: true })
+  })
+  const done = Promise.race([cancelled, runLogin(account, mode, bounds, controller.signal)]).finally(async () => {
+    challenge = false
+    try {
+      if (pages.login) {
+        delete pages.login
+        await Desktop.page('login', 'destroy')
+      }
+    } finally { login = undefined }
+  })
+  login = { controller, done }
+  return done
+}
+
+async function runLogin(account: AnibtWebAccount, mode: ThemeMode, bounds: Bounds, signal: AbortSignal): Promise<SiteLoginResult> {
   theme = mode
   loginBounds = bounds
   loginFailure = ''
   const previous = await checkAnibtWeb()
-  if (previous.ok) { await reloadDashboard(); return previous }
-  const cancelled = { ...previous, ok: false, message: '已取消登录，尚未完成登录验证' }
-  if (request !== generation) return cancelled
+  signal.throwIfAborted()
+  if (previous.ok) {
+    await reloadDashboard(true, signal).catch(() => undefined)
+    return previous
+  }
   if (!account.username.trim() || !account.password) return { ...previous, message: '请先填写邮箱和密码' }
   const script = anibtLoginScript(account.username.trim(), account.password)
-  const started = Date.now()
-  let ready = false, lastHeight = 0
-  try {
-    await Desktop.page('login', anibtSignInUrl(locale))
-    while (request === generation) {
-      await delay(200)
-      if (request !== generation) break
-      const state = await Desktop.page('login', 'state')
-      if (loginFailure || (!ready && Date.now() - started > 30000)) {
-        const result = await checkAnibtWeb()
-        return result.ok ? result : { ...result, message: loginFailure || '无法加载 AniBT 人机验证，请检查网络后重试' }
+  loginStarted = Date.now()
+  let lastHeight = 0
+  await loadPage('login', anibtSignInUrl(locale))
+  while (true) {
+    await delay(200)
+    signal.throwIfAborted()
+    const revision = loginDocument
+    const state = await Desktop.page('login', 'state')
+    signal.throwIfAborted()
+    if (revision !== loginDocument) continue
+    const failure = loginFailure || (!challenge && Date.now() - loginStarted > 30000 ? '无法加载 AniBT 人机验证，请检查网络后重试' : '')
+    if (!failure && !isAnibtWebUrl(state.url)) continue
+    const current = failure ? '' : await Desktop.inspect('login', 'location.href').catch(() => state.url)
+    signal.throwIfAborted()
+    if (revision !== loginDocument) continue
+    if (failure || (typeof current === 'string' && isAnibtWebUrl(current) && anibtPathname(new URL(current).pathname) !== '/auth/sign-in')) {
+      const result = await checkAnibtWeb()
+      signal.throwIfAborted()
+      if (revision !== loginDocument) continue
+      if (result.ok) {
+        await reloadDashboard(false, signal).catch(() => undefined)
+        return result
       }
-      if (!isAnibtWebUrl(state.url)) continue
-      const current = await Desktop.inspect('login', 'location.href').catch(() => state.url)
-      if (typeof current === 'string' && isAnibtWebUrl(current) && anibtPathname(new URL(current).pathname) !== '/auth/sign-in') {
-        const result = await checkAnibtWeb()
-        if (result.ok) { await reloadDashboard(); return result }
-        await delay(800)
-        continue
-      }
-      try {
-        if (!challenge) await Desktop.inspect('login', script)
-        const measured = await Desktop.inspect('login', anibtChallengeScript())
-        if (typeof measured !== 'number' || measured <= 0 || request !== generation) continue
-        const next = Math.max(88, Math.min(320, measured))
-        if (next !== lastHeight) { lastHeight = next; height.emit(next) }
-        if (!challenge) {
-          challenge = ready = true
-          await Desktop.place('login', loginBounds, true, false)
-        }
-      } catch { continue }
+      if (failure) return { ...result, message: failure }
+      await delay(800)
+      continue
     }
-    return cancelled
-  } finally { if (generation === request) await cancelAnibtWebLogin() }
+    try {
+      if (!challenge) await Desktop.inspect('login', script)
+      if (signal.aborted || revision !== loginDocument) continue
+      const measured = await Desktop.inspect('login', anibtChallengeScript())
+      if (typeof measured !== 'number' || measured <= 0 || signal.aborted || revision !== loginDocument) continue
+      const next = Math.max(88, Math.min(320, measured))
+      if (next !== lastHeight) { lastHeight = next; height.emit(next) }
+      if (!challenge) {
+        challenge = true
+        await Desktop.place('login', loginBounds, true, false)
+      }
+    } catch { continue }
+  }
 }
 
 async function openDashboard(bounds: Bounds, mode: ThemeMode) {
@@ -218,21 +324,27 @@ async function openDashboard(bounds: Bounds, mode: ThemeMode) {
   theme = mode
   visible = true
   dashboardFailure = ''
+  await ensureSession()
+  if (request !== dashboardGeneration) return
   const state = await Desktop.page('dashboard', 'state')
+  if (request !== dashboardGeneration) return
+  if (!state.name) delete pages.dashboard
   if (!state.name || !isAnibtWebUrl(state.url) || !dashboardLoaded) {
     dashboardLoaded = false
-    await Desktop.page('dashboard', dashboardDestinationUrl('home', '', locale))
+    if (!pages.dashboard?.loading) await loadPage('dashboard', dashboardDestinationUrl('home', '', locale))
     const start = Date.now()
     while (!dashboardLoaded && request === dashboardGeneration) {
       if (dashboardFailure || Date.now() - start > 30000) {
-        await Desktop.page('dashboard', 'destroy')
+        await closeDashboard()
         throw new Error(dashboardFailure || 'AniBT 加载超时')
       }
       await delay(50)
     }
   }
   if (request !== dashboardGeneration) return
-  locationChanged(await Desktop.page('dashboard', 'state'))
+  const current = await Desktop.page('dashboard', 'state')
+  if (request !== dashboardGeneration) return
+  locationChanged(current)
   await applyTheme('dashboard')
   if (visible && request === dashboardGeneration) await Desktop.place('dashboard', dashboardBounds, true, false)
 }
@@ -240,9 +352,10 @@ async function openDashboard(bounds: Bounds, mode: ThemeMode) {
 async function closeDashboard() {
   dashboardGeneration++
   visible = dashboardLoaded = false
+  delete pages.dashboard
   resetMenu()
-  await Desktop.page('dashboard', 'destroy')
   locationChanged({ name: '', url: '', event: '', back: false, forward: false, failure: '' })
+  await Desktop.page('dashboard', 'destroy')
 }
 
 function resetMenu() {
@@ -299,15 +412,20 @@ export const web = {
   setAnibtWebLoginBounds(bounds: Bounds) { loginBounds = bounds; return Desktop.place('login', bounds, challenge, false) },
   async logoutAnibtWeb(clear: boolean) {
     identity++
+    await cancelAnibtWebLogin()
     await closeDashboard()
+    await ensureSession()
     await Network.logout(clear)
-    await Network.locale(locale)
+    sessionVersion++
+    savedCookies = []
     navigation.loggedIn = false
     navigation.groupSlug = ''
     nav.emit(navigation)
+    appliedLocale = undefined
+    await web.setAnibtWebLocale(locale)
   },
   openAnibtDashboard: openDashboard, closeAnibtDashboard: closeDashboard,
-  reloadAnibtDashboard: reloadDashboard,
+  reloadAnibtDashboard: () => reloadDashboard(),
   setAnibtDashboardBounds(bounds: Bounds) { dashboardBounds = bounds; return Desktop.place('dashboard', bounds, visible && dashboardLoaded, false) },
   setAnibtDashboardVisible(show: boolean) {
     visible = show
@@ -315,19 +433,25 @@ export const web = {
     return Desktop.place('dashboard', dashboardBounds, show && dashboardLoaded, false)
   },
   async navigateAnibtDashboard(action: DashboardNavigationAction) {
+    const request = dashboardGeneration
+    if (!visible || !pages.dashboard) return
     if (action !== 'back' && action !== 'forward' && action !== 'home' && !navigation.loggedIn) throw new Error('AniBT web login required')
-    const target = action === 'back' || action === 'forward' ? action : dashboardDestinationUrl(action, navigation.groupSlug, locale)
-    locationChanged(await Desktop.page('dashboard', target))
+    const state = action === 'back' || action === 'forward'
+      ? await Desktop.page('dashboard', action)
+      : await loadPage('dashboard', dashboardDestinationUrl(action, navigation.groupSlug, locale))
+    if (request === dashboardGeneration) locationChanged(state)
   },
   getDashboardNavigationState: async () => navigation, onDashboardNavigationState: nav.on,
   async setAnibtDashboardTheme(mode: ThemeMode) { theme = mode; await Promise.all([applyTheme('dashboard'), applyTheme('login')]) },
   setAnibtWebLocale(next: Locale) {
-    if (next === locale) return pendingLocale
+    if (next === locale && appliedLocale === next) return pendingLocale
     locale = next
+    if (!sessionReady) return sessionInit ?? Promise.resolve()
     pendingLocale = pendingLocale.catch(() => undefined).then(async () => {
       if (next !== locale) return
       await Network.locale(next)
-      if (next === locale) await Promise.all([switchPageLocale('dashboard', next), switchPageLocale('login', next)])
+      appliedLocale = next
+      if (next === locale) await Promise.all([switchPageLocale('dashboard', pages.dashboard, next), switchPageLocale('login', pages.login, next)])
     })
     return pendingLocale
   },

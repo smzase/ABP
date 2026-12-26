@@ -22,7 +22,7 @@ const dragging = ref(false)
 const dropZone = ref<HTMLButtonElement>()
 onUnmounted(events.dropped.on(async ({ x, y, files }) => {
   dragging.value = false
-  if (!dropZone.value?.contains(document.elementFromPoint(x, y))) return
+  if (store.publishing || !dropZone.value?.contains(document.elementFromPoint(x, y))) return
   for (const meta of await parseFiles(files)) store.addTorrent(meta)
 }))
 
@@ -30,6 +30,7 @@ onUnmounted(events.dropped.on(async ({ x, y, files }) => {
 const empty = computed(() => store.entries.length === 0)
 
 async function pickFiles(): Promise<void> {
+  if (store.publishing) return
   const metas = await window.api.pickTorrents()
   for (const meta of metas) store.addTorrent(meta)
 }
@@ -48,8 +49,8 @@ async function onDrop(e: DragEvent): Promise<void> {
   e.preventDefault()
   e.stopPropagation()
   dragging.value = false
-  if (navigator.platform.startsWith('Linux')) return
-  const files = Array.from(e.dataTransfer?.files ?? []).filter((f) => f.name.endsWith('.torrent'))
+  if (store.publishing || navigator.platform.startsWith('Linux')) return
+  const files = Array.from(e.dataTransfer?.files ?? []).filter(file => file.name.toLowerCase().endsWith('.torrent'))
   for (const file of files) {
     try {
       const buffer = await file.arrayBuffer()
@@ -70,7 +71,7 @@ function goFinal(): void {
 <template>
   <div class="flex h-full flex-col">
     <!-- 内容区 -->
-    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
+    <div :inert="store.stage === 'config' && store.publishing" class="flex min-h-0 flex-1 flex-col overflow-y-auto p-4">
       <!-- 阶段一：识别与配置 -->
       <template v-if="store.stage === 'config'">
         <!-- 投放区整块可点：点哪儿都能选文件，不用再去找「选择文件」链接 -->
@@ -111,15 +112,15 @@ function goFinal(): void {
     <!-- 底栏 -->
     <div class="flex shrink-0 items-center justify-between border-t bg-card px-4 py-2.5">
       <div>
-        <UiButton v-if="store.stage === 'final'" variant="outline" size="sm" @click="store.stage = 'config'">
+        <UiButton v-if="store.stage === 'final'" :disabled="store.publishing" variant="outline" size="sm" @click="store.stage = 'config'">
           {{ t('common.prev') }}
         </UiButton>
       </div>
       <div class="flex items-center gap-3">
-        <UiButton v-if="store.stage === 'config' && !empty" variant="ghost" size="sm" @click="pickFiles">
+        <UiButton v-if="store.stage === 'config' && !empty" :disabled="store.publishing" variant="ghost" size="sm" @click="pickFiles">
           <FileUp class="h-4 w-4" /> {{ t('publish.addMore') }}
         </UiButton>
-        <UiButton v-if="store.stage === 'config'" :disabled="!store.canGoFinal" @click="goFinal">
+        <UiButton v-if="store.stage === 'config'" :disabled="store.publishing || !store.canGoFinal" @click="goFinal">
           {{ t('common.next') }}
         </UiButton>
         <PublishBatchBar v-else />

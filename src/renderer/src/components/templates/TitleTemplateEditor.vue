@@ -115,7 +115,7 @@ function setDefault(): void {
           <Star class="h-4 w-4" :class="app.data.defaultTitleTemplateId === id && 'fill-primary text-primary'" />
         </UiButton>
       </UiTooltip>
-      <UiButton variant="destructive" size="icon" @click="remove">
+      <UiButton variant="destructive" size="icon" data-probe="title-template-remove" @click="remove">
         <Trash2 class="h-4 w-4" />
       </UiButton>
     </div>

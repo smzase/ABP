@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { checkCaptcha } from './check-captcha.mjs'
 import { DataDirectory } from '../src/reference/data-directory.ts'
 import { fontStack, DEFAULT_FONT_STACK } from '../src/shared/font.ts'
 import {
@@ -563,6 +564,20 @@ ok('正常种子解析', () => {
   assert.equal(info.hasNyaaTracker, true)
   assert.ok(info.infoRaw.length > 0)
 })
+ok('只从顶层 info 取原始字节，忽略注释和嵌套字典里的同名内容', () => {
+  const raw = 'd6:lengthi123e4:name8:test.mkve'
+  const expected = createHash('sha1').update(raw).digest('hex')
+  for (const comment of ['4:infoi9e', '4:infoX', '种子说明 4:info']) {
+    const bytes = te.encode(`d7:comment${te.encode(comment).length}:${comment}5:extrad4:infod1:xi1eee4:info${raw}4:note1:xe`)
+    const parsed = parseTorrent(bytes)
+    assert.deepEqual(parsed.infoRaw, te.encode(raw))
+    assert.equal(createHash('sha1').update(parsed.infoRaw).digest('hex'), expected)
+  }
+})
+ok('拒绝重复或仅在嵌套字典中出现的 info', () => {
+  assert.throws(() => parseTorrent(te.encode('d4:infode4:infodee')), /bencode/)
+  assert.throws(() => parseTorrent(te.encode('d5:extrad4:infodeee')), /bencode/)
+})
 ok('announce-list 多 tracker', () => {
   const t = te.encode('d8:announce1:a13:announce-listll1:bel1:cee4:infod6:lengthi1e4:name1:xee')
   const info = parseTorrent(t)
@@ -714,6 +729,20 @@ ok('损坏输入回退默认', () => {
   assert.deepEqual(sanitizeAppData(null), defaultAppData())
   assert.deepEqual(sanitizeAppData('garbage'), defaultAppData())
   assert.deepEqual(sanitizeAppData(42), defaultAppData())
+})
+ok('主动清空标题模板后保存重读仍为空，缺失或损坏时才使用预设', () => {
+  const cleared = sanitizeAppData({ titleTemplates: [], defaultTitleTemplateId: 'default-title' })
+  assert.deepEqual(cleared.titleTemplates, [])
+  assert.equal(cleared.defaultTitleTemplateId, null)
+  assert.deepEqual(sanitizeAppData(JSON.parse(JSON.stringify(cleared))).titleTemplates, [])
+  for (const titleTemplates of [undefined, null, 'broken', [null]]) {
+    assert.deepEqual(sanitizeAppData({ titleTemplates }).titleTemplates, defaultAppData().titleTemplates)
+  }
+})
+ok('代理端口只接受 1 到 65535 的整数，其他值回退 7890', () => {
+  const cleanPort = port => sanitizeAppData({ settings: { proxy: { mode: 'custom', port } } }).settings.proxy.port
+  for (const port of [1, 1080, 65535]) assert.equal(cleanPort(port), port)
+  for (const port of [0, -1, 65536, 1080.5, NaN, Infinity, '1080', null, undefined]) assert.equal(cleanPort(port), 7890)
 })
 ok('部分字段合并：保留好的、补全缺的', () => {
   const out = sanitizeAppData({
@@ -919,6 +948,7 @@ ok('更新预设只补新词，不覆盖同名用户规则或其他自定义词'
 })
 
 console.log('DMHY publishing identities:')
+await okAsync('动漫花园验证码与检查、直发、并发登录、清除 Cookie 隔离', checkCaptcha)
 const dmhyForm = `<select name="sort_id"><option value="2" label="动画">动画</option></select>
   <select id='team_id' name = 'team_id'>
     <option value='0' label='个人发布'>个人发布</option>
@@ -1048,6 +1078,15 @@ ok('Mikan 旧响应无 bgm.tv id 时只接受完整标题匹配', () => {
   const rows = [{ id: 3169, name: '我们的雨色协议', secondaryName: '僕らの雨いろプロトコル' }]
   assert.equal(selectMikanBangumiMatch(rows, 444634, ['我们的雨色协议'])?.id, 3169)
   assert.equal(selectMikanBangumiMatch(rows, 444634, ['我们的雨色']), null)
+})
+ok('Mikan 同名但 bgm.tv ID 冲突时不能按中文名或日文名回退', () => {
+  const conflict = { id: 1, name: '同名作品', secondaryName: 'Same Title', bgmId: 100 }
+  const legacy = { id: 2, name: '同名作品' }
+  const exact = { id: 3, name: '另一译名', bgmId: 101 }
+  assert.equal(selectMikanBangumiMatch([conflict], 101, ['同名作品']), null)
+  assert.equal(selectMikanBangumiMatch([conflict], 101, ['Same Title']), null)
+  assert.equal(selectMikanBangumiMatch([conflict, legacy], 101, ['同名作品']), legacy)
+  assert.equal(selectMikanBangumiMatch([conflict, legacy, exact], 101, ['同名作品']), exact)
 })
 
 console.log('description formats:')

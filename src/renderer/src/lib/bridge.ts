@@ -25,7 +25,7 @@ const api = Object.freeze({
     const data = sanitizeAppData(await Storage.load())
     groups = structuredClone(data.groups)
     await Network.apply(data.settings.proxy)
-    await initWeb(data)
+    initWeb(data)
     return data
   },
   async saveStore(data: AppData) { await save(data) },
@@ -48,12 +48,15 @@ const api = Object.freeze({
   anibtDeleteRelease: (key: string, id: string) => services.deletion(key, id, false),
   anibtDeletionStatus: (key: string, id: string) => services.deletion(key, id, true),
   ...web,
-  localPublish: async (payload: LocalPublishPayload) => { await pending; return services.localPublish(payload, groups) },
+  localPublish: async (payload: LocalPublishPayload, snapshot?: GroupAccount) => {
+    await pending
+    return services.localPublish(payload, snapshot ? [snapshot] : groups)
+  },
   removeLocalArchive: Torrents.removeArchive,
   loginSite: services.loginSite,
   openSiteLogin: (group: string, site: PublishSite, account: SiteAccountConfig) => services.loginSite(group, site, account, '', true),
   getDmhyCaptcha: services.captcha,
-  clearSiteCookies: (group: string, site: PublishSite) => Network.seed(group, site, []),
+  clearSiteCookies: services.clearSiteCookies,
   checkSite: services.checkSite,
   searchMikan: services.searchMikan,
   applyProxy: Network.apply,

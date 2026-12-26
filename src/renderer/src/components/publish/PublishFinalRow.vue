@@ -37,7 +37,7 @@ function onSubtitleType(value: string): void {
 }
 
 function toggleExpand(): void {
-  patch({ expanded: !props.entry.expanded })
+  store.toggleExpanded(props.entry.id)
 }
 
 function remove(): void {
@@ -52,6 +52,7 @@ function remove(): void {
       <div class="min-w-0 flex-1">
         <UiInput
           data-probe="final-title-input"
+          :disabled="store.publishing"
           :model-value="entry.title"
           class="w-full"
           :class="cn(!entry.title.trim() && 'border-destructive')"
@@ -68,12 +69,13 @@ function remove(): void {
         class="w-20 shrink-0"
         :placeholder="t('publish.episode')"
         data-probe="final-episode-input"
+        :disabled="store.publishing"
         @update:model-value="(v: string) => patchTitleField({ episode: v })"
       />
       <LanguageMultiSelect
         probe="final-language-select"
         class="shrink-0"
-        :disabled="entry.subtitleType === 'NONE'"
+        :disabled="store.publishing || entry.subtitleType === 'NONE'"
         :model-value="entry.languages"
         @update:model-value="(v: string[]) => patchTitleField({ languages: v })"
       />
@@ -86,6 +88,7 @@ function remove(): void {
       <button
         class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
         :title="t('common.expand')"
+        data-probe="final-expand"
         @click="toggleExpand"
       >
         <ChevronDown class="h-4 w-4 transition-transform" :class="cn(entry.expanded && 'rotate-180')" />
@@ -93,6 +96,7 @@ function remove(): void {
       <button
         class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
         :title="t('common.remove')"
+        :disabled="store.publishing"
         @click="remove"
       >
         <X class="h-4 w-4" />
@@ -122,7 +126,7 @@ function remove(): void {
     </div>
 
     <!-- 展开区 -->
-    <div v-if="entry.expanded" class="flex flex-col gap-3 border-t px-3 py-3">
+    <div v-if="entry.expanded" :inert="store.publishing" class="flex flex-col gap-3 border-t px-3 py-3">
       <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
         <div class="flex flex-col gap-1.5">
           <UiLabel>{{ t('publish.version') }}</UiLabel>

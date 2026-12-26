@@ -26,7 +26,7 @@ type Torrents struct {
 }
 
 func readFiles(paths []string) []Torrent {
-	var files []Torrent
+	files := make([]Torrent, 0, len(paths))
 	for _, path := range paths {
 		if !strings.EqualFold(filepath.Ext(path), ".torrent") {
 			continue

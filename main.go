@@ -57,17 +57,19 @@ func (layer *surface) destroy() {
 }
 
 type Desktop struct {
-	win         *mygo.Window
-	main        *mygo.WebView
-	content     *ui.Signal[*mygo.WebView]
-	menuReady   bool
-	menuPending Document
-	layers      map[string]*surface
-	store       *Storage
-	timer       *time.Timer
-	closing     bool
-	canClose    bool
-	offline     bool
+	win           *mygo.Window
+	main          *mygo.WebView
+	content       *ui.Signal[*mygo.WebView]
+	menuReady     bool
+	menuPending   Document
+	layers        map[string]*surface
+	store         *Storage
+	timer         *time.Timer
+	closing       bool
+	canClose      bool
+	quitAfterSave bool
+	closeTimer    *time.Timer
+	offline       bool
 }
 
 var PageUpdate = mygo.NewEvent[PageState]("pageUpdate")
@@ -101,6 +103,7 @@ func (desk *Desktop) open() {
 	desk.layers = map[string]*surface{"dashboard": newSurface(), "login": newSurface(), "menu": newSurface()}
 	desk.closing = false
 	desk.canClose = false
+	desk.quitAfterSave = false
 	background := "#fafafa"
 	if raw, _ := desk.store.read("config.json"); len(raw) > 0 {
 		var config struct {
@@ -131,7 +134,11 @@ func (desk *Desktop) open() {
 			app.Focus()
 		}
 	})
-	app.Page().OnDidFailLoad(func(failure *mygo.LoadError) { log.Print(failure); win.Show() })
+	app.Page().OnDidFailLoad(func(failure *mygo.LoadError) {
+		log.Printf("main page failed to load: code %d", failure.Code)
+		win.Show()
+	})
+	app.Page().OnRenderProcessGone(func(reason string) { log.Printf("main renderer stopped: %s", reason) })
 	win.OnFileDrop(func(event *mygo.FileDropEvent) {
 		if runtime.GOOS == "linux" {
 			go func() { Dropped.EmitPage(app.Page(), Drop{event.X, event.Y, readFiles(event.Paths)}) }()
@@ -147,22 +154,39 @@ func (desk *Desktop) open() {
 		}
 		desk.closing = true
 		Closing.EmitPage(app.Page(), true)
-		time.AfterFunc(15*time.Second, func() {
+		desk.closeTimer = time.AfterFunc(15*time.Second, func() {
 			mygo.RunOnMain(func() {
-				if !win.IsDestroyed() && desk.closing {
-					desk.canClose = true
-					win.Close()
+				if desk.win == win && desk.closing {
+					desk.finishClose()
 				}
 			})
 		})
 	})
 	win.OnClosed(func() {
+		if desk.closeTimer != nil {
+			desk.closeTimer.Stop()
+		}
 		if desk.timer != nil {
 			desk.timer.Stop()
 		}
 		desk.main = nil
 		desk.win = nil
 	})
+}
+
+func (desk *Desktop) finishClose() {
+	if !desk.closing || desk.win == nil {
+		return
+	}
+	if desk.closeTimer != nil {
+		desk.closeTimer.Stop()
+	}
+	desk.canClose = true
+	if desk.quitAfterSave {
+		mygo.App.Quit()
+	} else {
+		desk.win.Close()
+	}
 }
 
 func sameDocument(first, second string) bool {
@@ -191,12 +215,13 @@ func (desk *Desktop) Window(action string) {
 		case "close":
 			desk.win.Close()
 		case "saved":
-			if desk.closing {
-				desk.canClose = true
-				desk.win.Close()
-			}
+			desk.finishClose()
 		case "resume":
+			if desk.closeTimer != nil {
+				desk.closeTimer.Stop()
+			}
 			desk.closing = false
+			desk.quitAfterSave = false
 		}
 	})
 }
@@ -229,13 +254,30 @@ func (desk *Desktop) allow(ctx context.Context, info mygo.CallInfo, next func(co
 	return next(ctx)
 }
 
+func crashLog() (*os.File, error) {
+	dir := os.Getenv("ABP_DATA_DIR")
+	if !filepath.IsAbs(dir) {
+		var err error
+		dir, err = mygo.App.Path(mygo.PathLogs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, "abp-crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+}
+
 func main() {
-	if os.Getenv("MYGO_GENERATE") == "" && os.Getenv("ABP_DEBUG") == "1" {
-		if file, err := os.OpenFile(filepath.Join(os.TempDir(), "abp-crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600); err == nil {
+	if os.Getenv("MYGO_GENERATE") == "" {
+		if file, err := crashLog(); err == nil {
 			defer file.Close()
 			log.SetOutput(file)
 			debug.SetCrashOutput(file, debug.CrashOptions{})
-			log.Printf("boot: ANIBT_DISABLE_GPU=%s platform=%s", os.Getenv("ANIBT_DISABLE_GPU"), runtime.GOOS)
+			if os.Getenv("ABP_DEBUG") == "1" {
+				log.Printf("boot: disableGPU=%t platform=%s", os.Getenv("ANIBT_DISABLE_GPU") == "1", runtime.GOOS)
+			}
 		}
 	}
 	if os.Getenv("ANIBT_DISABLE_GPU") == "1" && runtime.GOOS == "windows" {
@@ -263,6 +305,11 @@ func main() {
 		}
 	})
 	if runtime.GOOS == "darwin" {
+		mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
+			if !event.SessionEnding && desk.win != nil && desk.win.IsVisible() && !desk.canClose {
+				desk.quitAfterSave = true
+			}
+		})
 		mygo.App.OnWindowAllClosed(func() {})
 		mygo.App.OnActivate(func(bool) {
 			if desk.win == nil {

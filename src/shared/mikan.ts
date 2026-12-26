@@ -52,7 +52,7 @@ export function selectMikanBangumiMatch(
   const bySubject = items.find((item) => item.bgmId === bgmId)
   if (bySubject) return bySubject
   const expected = new Set(names.map(normalizedTitle).filter(Boolean))
-  return items.find((item) =>
+  return items.find((item) => item.bgmId == null &&
     [item.name, item.secondaryName ?? ''].some((name) => expected.has(normalizedTitle(name)))
   ) ?? null
 }

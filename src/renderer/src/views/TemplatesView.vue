@@ -110,6 +110,7 @@ function onAdd(): void {
         <button
           v-for="item in TABS"
           :key="item.key"
+          :data-template-tab="item.key"
           class="cursor-pointer rounded-md px-3 py-1.5 text-sm transition-colors"
           :class="cn(tab === item.key ? 'bg-card font-medium shadow-sm' : 'text-muted-foreground hover:text-foreground')"
           @click="tab = item.key"
@@ -117,7 +118,7 @@ function onAdd(): void {
           {{ t(item.labelKey) }}
         </button>
       </div>
-      <UiButton size="sm" @click="onAdd">
+      <UiButton size="sm" data-probe="template-add" @click="onAdd">
         <Plus class="h-4 w-4" /> {{ addLabel }}
       </UiButton>
     </div>

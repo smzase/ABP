@@ -10,7 +10,7 @@ import UiCard from '@renderer/components/ui/UiCard.vue'
 import UiTooltip from '@renderer/components/ui/UiTooltip.vue'
 import { cn } from '@renderer/lib/utils.ts'
 
-const props = defineProps<{ record: PublishRecord; canDelete: boolean; deleting: boolean; retrying: boolean }>()
+const props = defineProps<{ record: PublishRecord; canDelete: boolean; deleting: boolean; retrying: boolean; retryDisabled: boolean }>()
 const emit = defineEmits<{ delete: [record: PublishRecord]; retry: [record: PublishRecord, sites: PublishSite[]] }>()
 const { t } = useI18n()
 const expanded = ref(false)
@@ -34,7 +34,7 @@ watch(
 </script>
 
 <template>
-  <UiCard class="px-3 py-2">
+  <UiCard class="px-3 py-2" :data-record-id="record.id">
     <div class="flex items-center gap-3">
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-1.5">
@@ -51,7 +51,7 @@ watch(
           <template v-if="record.message"> · {{ record.message }}</template>
         </div>
       </div>
-      <button v-if="record.mode === 'local'" class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent" :title="expanded ? t('common.collapse') : t('common.expand')" @click="expanded = !expanded">
+      <button v-if="record.mode === 'local'" data-probe="record-expand" class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent" :title="expanded ? t('common.collapse') : t('common.expand')" @click="expanded = !expanded">
         <ChevronDown class="h-4 w-4 transition-transform" :class="cn(expanded && 'rotate-180')" />
       </button>
       <Loader2 v-if="deleting || retrying" class="h-4 w-4 shrink-0 animate-spin text-primary" />
@@ -67,9 +67,9 @@ watch(
         <a v-if="result.ok && result.url" :href="result.url" target="_blank" rel="noreferrer" class="flex min-w-0 items-center gap-1 text-primary hover:underline"><ExternalLink class="h-3.5 w-3.5 shrink-0" /><span class="truncate">{{ result.url }}</span></a>
         <span v-else-if="result.ok" class="text-green-600">{{ t('publish.success') }}</span>
         <span v-else class="min-w-0 flex-1 break-all text-xs text-destructive">{{ result.error }}</span>
-        <UiButton v-if="!result.ok" variant="ghost" size="sm" class="ml-auto" :disabled="retrying" @click="emit('retry', record, [result.site])"><RotateCcw class="h-3.5 w-3.5" />{{ t('records.retry') }}</UiButton>
+        <UiButton v-if="!result.ok" variant="ghost" size="sm" class="ml-auto" :data-retry-site="result.site" :disabled="retryDisabled" @click="emit('retry', record, [result.site])"><RotateCcw class="h-3.5 w-3.5" />{{ t('records.retry') }}</UiButton>
       </div>
-      <div v-if="selected.length" class="flex justify-end pt-1"><UiButton size="sm" :disabled="retrying" @click="emit('retry', record, selected)"><RotateCcw class="h-4 w-4" />{{ t('records.retrySelected', { count: selected.length }) }}</UiButton></div>
+      <div v-if="selected.length" class="flex justify-end pt-1"><UiButton size="sm" :disabled="retryDisabled" @click="emit('retry', record, selected)"><RotateCcw class="h-4 w-4" />{{ t('records.retrySelected', { count: selected.length }) }}</UiButton></div>
     </div>
   </UiCard>
 </template>

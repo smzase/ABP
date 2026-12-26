@@ -120,9 +120,9 @@ export function parseTorrent(data: Uint8Array): TorrentInfo {
     throw new Error('bencode: torrent missing info dict')
   }
 
-  // info 原始字节：重新定位 "4:info" 后的 bencode 片段。
-  // 顶层 dict 里 info 通常是最后一个 key，但为了稳妥用扫描定位。
-  const infoRaw = sliceInfoRaw(data)
+  const infoEntries = scanTopLevelEntries(data).filter(entry => entry.key === 'info')
+  if (infoEntries.length !== 1) throw new Error('bencode: expected exactly one top-level info dictionary')
+  const infoRaw = data.subarray(infoEntries[0].valueStart, infoEntries[0].valueEnd)
 
   const trackers: string[] = []
   const announce = asStr(root['announce'])
@@ -304,58 +304,4 @@ export function normalizeTorrentTrackers(data: Uint8Array): Uint8Array {
   }
   chunks.push(data.subarray(cursor))
   return concatBytes(chunks)
-}
-
-/** 定位并切出 info 字典的原始 bencode 字节 */
-function sliceInfoRaw(data: Uint8Array): Uint8Array {
-  const needle = new TextEncoder().encode('4:info')
-  outer: for (let i = 0; i + needle.length <= data.length; i++) {
-    for (let j = 0; j < needle.length; j++) {
-      if (data[i + j] !== needle[j]) continue outer
-    }
-    const start = i + needle.length
-    // 从 start 解码一次，算出这段值占用的字节数
-    let pos = start
-    const skip = (): void => {
-      if (pos >= data.length) throw new Error('bencode: truncated info')
-      const c = data[pos]
-      if (c === 0x69) {
-        const end = data.indexOf(0x65, pos)
-        if (end < 0) throw new Error('bencode: truncated int')
-        pos = end + 1
-        return
-      }
-      if (c === 0x6c || c === 0x64) {
-        pos++
-        for (;;) {
-          if (pos >= data.length) throw new Error('bencode: truncated container')
-          if (data[pos] === 0x65) {
-            pos++
-            return
-          }
-          if (c === 0x64) {
-            // key
-            skipStr()
-          }
-          skip()
-        }
-      }
-      skipStr()
-    }
-    const skipStr = (): void => {
-      let len = 0
-      while (pos < data.length && data[pos] !== 0x3a) {
-        const c = data[pos]
-        if (c < 0x30 || c > 0x39) throw new Error('bencode: bad length in info')
-        len = len * 10 + (c - 0x30)
-        pos++
-      }
-      pos++
-      if (pos + len > data.length) throw new Error('bencode: info string overruns')
-      pos += len
-    }
-    skip()
-    return data.subarray(start, pos)
-  }
-  throw new Error('bencode: info key not found')
 }

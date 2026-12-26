@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { Desktop, events } from '../mygo.ts'
-import { cookies } from '../lib/services.ts'
+import { readSessionCookies } from '../lib/web.ts'
 import { ref, watch } from 'vue'
 import type { AppData, DashboardBounds, SiteLoginResult } from '@shared/types.ts'
 import type { DashboardDestination, DashboardNavigationState } from '@shared/dashboard-navigation.ts'
@@ -50,12 +50,13 @@ export const useAppStore = defineStore('app', () => {
     loaded.value = true
     applyAppearance()
     applyLocale()
-    void window.api.setAnibtWebLocale(data.value.settings.locale)
     void window.api.checkAnibtWeb().then(result => {
-      if (webBusy.value) return
+      if (webBusy.value || webResult.value) return
       data.value.anibtWebAccount.cookies = result.cookies
       data.value.anibtWebAccount.userAgent = result.userAgent
-    }).catch(() => undefined)
+    }).catch(error => {
+      if (!webBusy.value && !webResult.value) webResult.value = { ok: false, message: String(error) }
+    })
     void window.api.getDashboardNavigationState().then(state => {
       webLoggedIn.value = state.loggedIn
       dashboardCanGoBack.value = state.canGoBack
@@ -66,8 +67,8 @@ export const useAppStore = defineStore('app', () => {
 
   let timer: ReturnType<typeof setTimeout> | null = null
   async function syncCookies() {
-    const current = await cookies('', 'anibt')
-    if (!webBusy.value && JSON.stringify(current) !== JSON.stringify(data.value.anibtWebAccount.cookies)) {
+    const current = await readSessionCookies()
+    if (current && !webBusy.value && JSON.stringify(current) !== JSON.stringify(data.value.anibtWebAccount.cookies)) {
       data.value.anibtWebAccount.cookies = current
     }
   }
@@ -141,7 +142,6 @@ export const useAppStore = defineStore('app', () => {
           : await window.api.checkAnibtWeb()
         data.value.anibtWebAccount.cookies = result.cookies
         data.value.anibtWebAccount.userAgent = result.userAgent
-        webLoggedIn.value = result.ok
         webResult.value = { ok: result.ok, message: result.message ?? '' }
       } else {
         await window.api.logoutAnibtWeb(action === 'clear')
@@ -170,7 +170,7 @@ export const useAppStore = defineStore('app', () => {
   function setLocale(locale: 'zh-CN' | 'zh-TW' | 'en'): void {
     data.value.settings.locale = locale
     applyLocale()
-    void window.api.setAnibtWebLocale(locale)
+    void window.api.setAnibtWebLocale(locale).catch(error => { webResult.value = { ok: false, message: String(error) } })
   }
 
   return {

@@ -3,12 +3,23 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"math"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
 )
+
+const clipboardPolicy = `(() => {
+  if (!globalThis.Clipboard) return
+  const permitted = window === window.top && location.origin === 'https://anibt.net'
+  const denied = async () => { throw new DOMException('Clipboard access denied', 'NotAllowedError') }
+  for (const method of permitted ? ['read', 'readText'] : ['read', 'readText', 'write', 'writeText']) {
+    if (method in Clipboard.prototype) Object.defineProperty(Clipboard.prototype, method, { value: denied })
+  }
+})()`
 
 type PageState struct {
 	Name    string `json:"name"`
@@ -36,7 +47,7 @@ func (desk *Desktop) createPage(name string) (*mygo.WebView, error) {
 		opts.URL = "/dashboard-menu.html"
 	} else {
 		jar, _ := accountJar("", "anibt")
-		opts.Page = mygo.PageOptions{Session: jar.session, Untrusted: true}
+		opts.Page = mygo.PageOptions{Session: jar.session, Untrusted: true, PreloadScript: clipboardPolicy, PreloadAllFrames: true}
 	}
 	view, err := desk.win.NewWebView(opts)
 	if err != nil {
@@ -44,6 +55,7 @@ func (desk *Desktop) createPage(name string) (*mygo.WebView, error) {
 	}
 	desk.layers[name].view.Set(view)
 	page := view.Page()
+	page.OnRenderProcessGone(func(reason string) { log.Printf("%s renderer stopped: %s", name, reason) })
 	if name == "menu" {
 		page.OnWillNavigate(func(event *mygo.NavigateEvent) { event.PreventDefault() })
 		page.SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions { return nil })
@@ -80,7 +92,9 @@ func (desk *Desktop) createPage(name string) (*mygo.WebView, error) {
 	page.OnDidNavigate(func(string) { notify("navigate", "") })
 	page.OnDOMReady(func() { notify("ready", "") })
 	page.OnDidFinishLoad(func() { notify("loaded", "") })
-	page.OnDidFailLoad(func(failure *mygo.LoadError) { notify("failed", failure.Error()) })
+	page.OnDidFailLoad(func(failure *mygo.LoadError) {
+		notify("failed", fmt.Sprintf("AniBT 页面加载失败（%d）", failure.Code))
+	})
 	return view, nil
 }
 
@@ -108,13 +122,17 @@ func (desk *Desktop) Page(name, action string) (PageState, error) {
 			return
 		}
 		page := view.Page()
+		if action == page.URL() && onAniBT(action) {
+			result = state(name, page, "unchanged", "")
+			return
+		}
 		if desk.offline {
 			if onAniBT(action) || action == "reload" {
 				address := action
 				if action == "reload" {
 					address = page.URL()
 				}
-				page.LoadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:"><link rel="icon" href="data:,"><title>Offline `+name+`</title>`, address)
+				page.LoadHTML(`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; form-action 'none'"><link rel="icon" href="data:,"><title>Offline `+name+`</title>`, address)
 			}
 			result = state(name, page, "state", "")
 			return
@@ -136,9 +154,7 @@ func (desk *Desktop) Page(name, action string) (PageState, error) {
 				err = errors.New("禁止访问站外页面")
 				return
 			}
-			if page.URL() != action {
-				err = page.LoadURL(action)
-			}
+			err = page.LoadURL(action)
 		}
 		result = state(name, page, "state", "")
 	})

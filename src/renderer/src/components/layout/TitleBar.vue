@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@renderer/stores/app.ts'
+import { usePublishStore } from '@renderer/stores/publish.ts'
 import { cn } from '@renderer/lib/utils.ts'
 
 /**
@@ -11,6 +12,7 @@ import { cn } from '@renderer/lib/utils.ts'
  * 左侧为发布模式切换，右侧为窗口控制按钮；仍不显示项目名。
  */
 const app = useAppStore()
+const publish = usePublishStore()
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -19,6 +21,7 @@ const isDashboard = computed(() => mode.value === 'anibt' && route.name === 'ani
 const refreshingDashboard = ref(false)
 
 function setMode(next: 'anibt' | 'local'): void {
+  if (publish.busy || mode.value === next) return
   app.data.settings.publishMode = next
   if (next === 'local') void window.api.closeAnibtDashboard()
 }
@@ -51,7 +54,8 @@ function close(): void {
         v-for="item in [{ key: 'anibt', label: 'AniBT' }, { key: 'local', label: t('titleBar.local') }] as const"
         :key="item.key"
         :data-publish-mode="item.key"
-        class="h-7 cursor-pointer rounded px-4 text-sm transition-colors"
+        :disabled="publish.busy"
+        class="h-7 cursor-pointer rounded px-4 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-60"
         :class="cn(mode === item.key ? 'bg-card font-medium text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')"
         @click="setMode(item.key)"
       >

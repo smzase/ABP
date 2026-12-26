@@ -134,6 +134,46 @@ export async function anibtPublish(payload: PublishPayload): Promise<PublishResu
 const session = (group: string, site: PublishSite, action: string, account: SiteAccountConfig, value = '') =>
   Network.sessionRequest(group, site, action, credentials(account), value)
 
+const dmhyRequests = new Map<string, Promise<void>>()
+const dmhyCaptchas = new Set<string>()
+
+async function withDmhySession<Result>(group: string, action: () => Promise<Result>): Promise<Result> {
+  const previous = dmhyRequests.get(group) ?? Promise.resolve()
+  const current = previous.then(action)
+  const settled = current.then(() => undefined, () => undefined)
+  dmhyRequests.set(group, settled)
+  try {
+    return await current
+  } finally {
+    if (dmhyRequests.get(group) === settled) dmhyRequests.delete(group)
+  }
+}
+
+function withSavedDmhyAccount<Result>(group: string, account: SiteAccountConfig, action: () => Promise<Result>) {
+  return withDmhySession(group, async () => {
+    const loginCookies = dmhyCaptchas.has(group) ? await cookies(group, 'dmhy') : null
+    try {
+      await Network.seed(group, 'dmhy', account.cookies)
+      return await action()
+    } finally {
+      if (loginCookies) {
+        await Network.seed(group, 'dmhy', loginCookies).catch(() => {
+          dmhyCaptchas.delete(group)
+          console.warn('动漫花园登录会话恢复失败，请刷新验证码')
+        })
+      }
+    }
+  })
+}
+
+export function clearSiteCookies(group: string, site: PublishSite) {
+  if (site !== 'dmhy') return Network.seed(group, site, [])
+  return withDmhySession(group, async () => {
+    await Network.seed(group, site, [])
+    dmhyCaptchas.delete(group)
+  })
+}
+
 function dmhyContext(group: string, account: SiteAccountConfig) {
   return loadDmhyPublishContext(async url => {
     const reply = await session(group, 'dmhy', 'page', account, url)
@@ -163,11 +203,11 @@ export async function checkSite(site: PublishSite, account: SiteAccountConfig, g
       return { ok: valid, message: valid ? '账号认证通过' : message(reply) }
     }
     if (site !== 'dmhy' && site !== 'bangumiMoe') return unavailableCredentialCheck(site)
-    await Network.seed(group, site, account.cookies)
     if (site === 'dmhy') {
-      const result = await dmhyContext(group, account)
+      const result = await withSavedDmhyAccount(group, account, () => dmhyContext(group, account))
       return { ok: result.ok, message: result.ok ? `检查通过：${result.identityName}` : result.error }
     }
+    await Network.seed(group, site, account.cookies)
     await teams(group, account)
     return { ok: true, message: '检查通过' }
   } catch (error) { return { ok: false, message: String(error) } }
@@ -175,25 +215,37 @@ export async function checkSite(site: PublishSite, account: SiteAccountConfig, g
 
 export async function captcha(group: string, account: SiteAccountConfig): Promise<SiteCaptchaResult> {
   try {
-    await Network.seed(group, 'dmhy', account.cookies)
-    const reply = await session(group, 'dmhy', 'captcha', { ...account, userAgent: account.userAgent || await Desktop.agent() })
-    if (ok(reply) && reply.text.startsWith('data:image/')) return { ok: true, dataUrl: reply.text }
-    return { ok: false, message: message(reply) }
+    return await withDmhySession(group, async () => {
+      dmhyCaptchas.delete(group)
+      await Network.seed(group, 'dmhy', account.cookies)
+      const reply = await session(group, 'dmhy', 'captcha', { ...account, userAgent: account.userAgent || await Desktop.agent() })
+      if (!ok(reply) || !reply.text.startsWith('data:image/')) return { ok: false, message: message(reply) }
+      dmhyCaptchas.add(group)
+      return { ok: true, dataUrl: reply.text }
+    })
   } catch (error) { return { ok: false, message: String(error) } }
 }
 
-export async function loginSite(group: string, site: PublishSite, account: SiteAccountConfig, code = '', manual = false): Promise<SiteLoginResult> {
+export function loginSite(group: string, site: PublishSite, account: SiteAccountConfig, code = '', manual = false): Promise<SiteLoginResult> {
+  const login = () => performLogin(group, site, account, code, manual)
+  return site === 'dmhy' ? withDmhySession(group, login) : login()
+}
+
+async function performLogin(group: string, site: PublishSite, account: SiteAccountConfig, code: string, manual: boolean): Promise<SiteLoginResult> {
   let userAgent = account.userAgent || await Desktop.agent()
   let result = { ok: true, message: '登录成功' }
   try {
     if (site !== 'dmhy' && site !== 'bangumiMoe') throw new Error('该站点不支持网页登录')
+    if (site === 'dmhy' && manual) dmhyCaptchas.delete(group)
     if (manual || site !== 'dmhy') await Network.seed(group, site, account.cookies)
     if (manual) {
       userAgent = await Network.manualLogin(group, site) || userAgent
       if (site === 'dmhy' && (await session(group, site, 'check', { ...account, userAgent })).status !== 200) throw new Error('未检测到动漫花园登录状态')
     } else {
       if (!account.username.trim() || !account.password) throw new Error('请先填写账号和密码')
-      if (site === 'dmhy' && !code.trim()) throw new Error('请先获取并填写验证码')
+      if (site === 'dmhy' && (!code.trim() || !dmhyCaptchas.delete(group))) {
+        return { ok: false, message: '请先获取并填写验证码', cookies: account.cookies, userAgent }
+      }
       const reply = await session(group, site, 'login', { ...account, userAgent }, code)
       if (site === 'dmhy') result = evaluateDmhyLoginResponse(reply.text)
       else if (!ok(reply) || JSON.parse(reply.text).success !== true) throw new Error(message(reply))
@@ -223,7 +275,6 @@ async function publishOne(site: PublishSite, account: SiteAccountConfig, payload
     description: formatDescription(site, payload.descriptionMd), preview: false, nyaa: false }
   if (site === 'anibt' && !payload.bgmId) throw new Error('启用 AniBT 时必须填写 bgmId')
   if (site === 'nyaa' && !meta.hasNyaaTracker) throw new Error('Nyaa 发布要求种子包含 http://nyaa.tracker.wf:7777/announce')
-  if (site === 'dmhy' || site === 'bangumiMoe') await Network.seed(data.groupId, site, account.cookies)
   if (site === 'dmhy') {
     const context = await dmhyContext(data.groupId, account)
     if (!context.ok) throw new Error(context.error)
@@ -231,6 +282,7 @@ async function publishOne(site: PublishSite, account: SiteAccountConfig, payload
     data.teamId = context.teamId
   }
   if (site === 'bangumiMoe') {
+    await Network.seed(data.groupId, site, account.cookies)
     const list = await teams(data.groupId, account)
     const team = account.identityName ? list.find(item => item.name === account.identityName) : list[0]
     if (!team?._id) throw new Error('未找到萌番组团队，请检查 Cookie 和团队名称')
@@ -273,7 +325,11 @@ export async function localPublish(payload: LocalPublishPayload, groups: GroupAc
   try {
     if (!meta) meta = await addTorrentBytes(payload.torrentFileName, decode(await Torrents.restore(payload.recordId)))
     if (live) await Torrents.archive(live.token, payload.recordId)
-    const sites = await publishSitesSerially(payload.sites, site => publishOne(site, group.sites[site], payload, meta!))
+    const sites = await publishSitesSerially(payload.sites, site => {
+      const account = group.sites[site]
+      const publish = () => publishOne(site, account, payload, meta!)
+      return site === 'dmhy' ? withSavedDmhyAccount(group.id, account, publish) : publish()
+    })
     return { ok: sites.length > 0 && sites.every(item => item.ok), sites }
   } catch (error) { return { ok: false, sites: [], error: String(error) } }
   finally { if (meta && !live) await removeTorrent(meta.token) }

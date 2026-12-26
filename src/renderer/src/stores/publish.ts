@@ -4,6 +4,7 @@ import type {
   AnimeTemplate,
   LanguageCode,
   ParsedName,
+  PublishMode,
   PublishRecord,
   SubtitleType,
   TorrentMeta
@@ -70,6 +71,9 @@ export const usePublishStore = defineStore('publish', () => {
   const app = useAppStore()
   const entries = ref<PublishEntry[]>([])
   const stage = ref<'config' | 'final'>('config')
+  const publishing = ref(false)
+  const retryingId = ref<string | null>(null)
+  const busy = computed(() => publishing.value || retryingId.value !== null)
 
   /**
    * 批量选项放 store 而不是底栏组件里。
@@ -82,7 +86,11 @@ export const usePublishStore = defineStore('publish', () => {
   const animeTemplates = computed(() => app.data.animeTemplates)
 
   /** 依据种子解析结果生成条目；自动匹配番剧模板（bgmId 匹配不到就留空让用户选） */
-  function addTorrent(meta: TorrentMeta): PublishEntry {
+  function addTorrent(meta: TorrentMeta): PublishEntry | undefined {
+    if (publishing.value) {
+      void window.api.removeTorrent(meta.token)
+      return
+    }
     const rules = app.data.settings.subtitleDetect.rules
     const animeTemplateId = matchAnimeTemplateId(meta.fileName, meta.innerName, app.data.animeTemplates)
     const matchedTemplate = app.data.animeTemplates.find((tpl) => tpl.id === animeTemplateId)
@@ -138,6 +146,7 @@ export const usePublishStore = defineStore('publish', () => {
   }
 
   function removeEntry(id: string): void {
+    if (publishing.value) return
     const idx = entries.value.findIndex((e) => e.id === id)
     if (idx < 0) return
     void window.api.removeTorrent(entries.value[idx].torrentToken)
@@ -146,8 +155,14 @@ export const usePublishStore = defineStore('publish', () => {
   }
 
   function replaceEntry(next: PublishEntry): void {
+    if (publishing.value) return
     const idx = entries.value.findIndex((e) => e.id === next.id)
     if (idx >= 0) entries.value[idx] = next
+  }
+
+  function toggleExpanded(id: string): void {
+    const entry = entries.value.find(item => item.id === id)
+    if (entry) entry.expanded = !entry.expanded
   }
 
   /**
@@ -155,6 +170,7 @@ export const usePublishStore = defineStore('publish', () => {
    * 仅当当前标题仍等于旧字段生成的标题时才联动；用户手工改过标题后不覆盖。
    */
   function patchEntryAndSyncTitle(id: string, patch: Partial<PublishEntry>): void {
+    if (publishing.value) return
     const idx = entries.value.findIndex((entry) => entry.id === id)
     if (idx < 0) return
     const current = entries.value[idx]
@@ -204,6 +220,7 @@ export const usePublishStore = defineStore('publish', () => {
 
   /** 进入最终修改环节前，把所有空标题用模板渲染出来 */
   function fillTitlesFromTemplates(): void {
+    if (publishing.value) return
     for (const entry of entries.value) {
       if (!entry.title && entry.animeTemplateId) {
         entry.title = renderEntryTitle(entry)
@@ -263,6 +280,7 @@ export const usePublishStore = defineStore('publish', () => {
 
   /** 选中模板后联动：Nyaa 默认值、示例 profile、重渲染标题。 */
   function applyTemplate(entryId: string): void {
+    if (publishing.value) return
     const entry = entries.value.find((e) => e.id === entryId)
     if (!entry) return
     const tpl = templateOf(entry)
@@ -289,12 +307,21 @@ export const usePublishStore = defineStore('publish', () => {
     })
   )
 
-  /** 发布中：由条目自身推导，切页面回来也不会丢状态 */
-  const publishing = computed(() => entries.value.some((e) => e.publishing))
-
   /** 批量发布（串行，避免触发限流） */
   async function publishAll(opts: BatchOptions = batch.value): Promise<void> {
+    if (busy.value) return
     const mode = app.data.settings.publishMode
+    publishing.value = true
+    try {
+      await publishBatch(mode, { preview: mode === 'anibt' && opts.preview, nyaaCategory: opts.nyaaCategory })
+    } finally {
+      publishing.value = false
+    }
+  }
+
+  async function publishBatch(mode: PublishMode, opts: BatchOptions): Promise<void> {
+    const queue = entries.value.filter(item => item.publishOk !== true).map(item => item.id)
+    const { groups, animeTemplates } = toPlain({ groups: app.data.groups, animeTemplates: app.data.animeTemplates })
     if (mode === 'local') {
       try {
         // local:publish 在主进程读取账号配置。显式同步一次，避免用户刚改 Token
@@ -308,15 +335,16 @@ export const usePublishStore = defineStore('publish', () => {
         return
       }
     }
-    for (const entry of entries.value) {
-      if (entry.publishOk === true) continue
-      const tpl = templateOf(entry)
+    for (const id of queue) {
+      const entry = entries.value.find(item => item.id === id)
+      if (!entry) continue
+      const tpl = animeTemplates.find(item => item.id === entry.animeTemplateId)
       if (!tpl) {
         entry.publishOk = false
         entry.publishMessage = '未选择番剧模板'
         continue
       }
-      const group = app.data.groups.find((g) => g.id === tpl.groupId)
+      const group = groups.find(item => item.id === tpl.groupId)
       if (!group) {
         entry.publishOk = false
         entry.publishMessage = '未选择发布组'
@@ -439,17 +467,17 @@ export const usePublishStore = defineStore('publish', () => {
             nyaaInformation: tpl.nyaaInformation,
             nyaaHidden: tpl.nyaaHidden,
             nyaaRemake: tpl.nyaaRemake
-          }))
+          }), group)
           publishOk = res.ok
           siteResults = res.sites
           publishMessage = res.ok
             ? ''
             : (res.sites.filter((item) => !item.ok).map((item) => `${item.site}: ${item.error ?? '失败'}`).join('；') || res.error || '未知错误')
         }
-        entry.publishOk = publishOk
-        entry.previewUrl = previewUrl
-        entry.publishMessage = publishMessage
-        if (siteResults.some((item) => item.ok)) learnEntryExample(entry, tpl)
+        const current = entries.value.find(item => item.id === id)
+        if (current) Object.assign(current, { publishOk, previewUrl, publishMessage })
+        const template = app.data.animeTemplates.find(item => item.id === tpl.id)
+        if (template && siteResults.some(item => item.ok)) learnEntryExample(entry, template)
         const record: PublishRecord = {
           id: recordId,
           releaseId,
@@ -468,7 +496,7 @@ export const usePublishStore = defineStore('publish', () => {
           nyaa: mode === 'anibt' && entry.nyaa,
           publishedAt: Date.now(),
           status: publishOk ? 'ok' : 'failed',
-          message: entry.publishMessage || undefined,
+          message: publishMessage || undefined,
           mode,
           torrentFileName: entry.fileName,
           descriptionMd: entry.description,
@@ -485,15 +513,17 @@ export const usePublishStore = defineStore('publish', () => {
           if (mode === 'local') void window.api.removeLocalArchive(recordId)
         }
       } catch (err) {
-        entry.publishOk = false
-        entry.publishMessage = String(err)
+        const current = entries.value.find(item => item.id === id)
+        if (current) Object.assign(current, { publishOk: false, publishMessage: String(err) })
       } finally {
-        entry.publishing = false
+        const current = entries.value.find(item => item.id === id)
+        if (current) current.publishing = false
       }
     }
   }
 
   function clearFinished(): void {
+    if (publishing.value) return
     entries.value = entries.value.filter((e) => e.publishOk !== true)
     syncStage()
   }
@@ -506,6 +536,7 @@ export const usePublishStore = defineStore('publish', () => {
     addTorrent,
     removeEntry,
     replaceEntry,
+    toggleExpanded,
     patchEntryAndSyncTitle,
     templateOf,
     renderEntryTitle,
@@ -513,6 +544,8 @@ export const usePublishStore = defineStore('publish', () => {
     applyTemplate,
     canGoFinal,
     publishing,
+    retryingId,
+    busy,
     publishAll,
     clearFinished
   }

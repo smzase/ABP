@@ -156,6 +156,7 @@ export function sanitizeAppData(raw: unknown): AppData {
   const s = isObj(r.settings) ? r.settings : {}
   const appearance = isObj(s.appearance) ? s.appearance : {}
   const proxy = isObj(s.proxy) ? s.proxy : {}
+  const port = num(proxy.port)
   const detect = isObj(s.subtitleDetect) ? s.subtitleDetect : {}
 
   base.settings = {
@@ -169,7 +170,7 @@ export function sanitizeAppData(raw: unknown): AppData {
       mode: proxy.mode === 'direct' || proxy.mode === 'custom' ? proxy.mode : 'system',
       type: proxy.type === 'HTTPS' || proxy.type === 'SOCKS5' ? proxy.type : 'HTTP',
       host: str(proxy.host, '127.0.0.1'),
-      port: num(proxy.port, 7890) ?? 7890,
+      port: port !== null && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 7890,
       username: str(proxy.username),
       password: str(proxy.password)
     },
@@ -225,7 +226,7 @@ export function sanitizeAppData(raw: unknown): AppData {
       name: str(t.name, '未命名模板'),
       template: str(t.template)
     }))
-    if (list.length > 0) base.titleTemplates = list
+    if (list.length > 0 || r.titleTemplates.length === 0) base.titleTemplates = list
   }
 
   if (Array.isArray(r.descTemplates)) {

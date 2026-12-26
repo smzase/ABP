@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@renderer/stores/app.ts'
+import { usePublishStore } from '@renderer/stores/publish.ts'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiCollapsible from '@renderer/components/ui/UiCollapsible.vue'
 import RecordRow from '@renderer/components/records/RecordRow.vue'
 import { confirm } from '@renderer/lib/confirm.ts'
 import { cn } from '@renderer/lib/utils.ts'
-import type { PublishRecord } from '@shared/types.ts'
+import type { LocalPublishResult, PublishRecord, PublishSite } from '@shared/types.ts'
 import { SITE_LABELS } from '@shared/sites.ts'
 import { toPlain } from '@shared/plain.ts'
-import type { PublishSite } from '@shared/types.ts'
 
 /**
  * 发布记录：按番剧分组 / 列表两种展示；懒加载（IntersectionObserver 分批，每批 20 条）。
@@ -18,6 +18,7 @@ import type { PublishSite } from '@shared/types.ts'
  */
 const { t } = useI18n()
 const app = useAppStore()
+const publish = usePublishStore()
 
 const viewMode = ref<'anime' | 'list'>('anime')
 
@@ -25,7 +26,6 @@ const viewMode = ref<'anime' | 'list'>('anime')
 const PAGE = 20
 const visibleCount = ref(PAGE)
 const sentinel = ref<HTMLElement | null>(null)
-let observer: IntersectionObserver | null = null
 
 const sortedRecords = computed(() =>
   app.data.records.filter((record) => record.mode === app.data.settings.publishMode).sort((a, b) => b.publishedAt - a.publishedAt)
@@ -43,17 +43,17 @@ const groupedByAnime = computed(() => {
   return [...groups.entries()]
 })
 
-onMounted(() => {
-  observer = new IntersectionObserver((entries) => {
-    if (entries[0]?.isIntersecting) {
-      visibleCount.value = Math.min(visibleCount.value + PAGE, sortedRecords.value.length)
-    }
-  })
-  if (sentinel.value) observer.observe(sentinel.value)
+watch(() => app.data.settings.publishMode, () => {
+  visibleCount.value = PAGE
 })
 
-onBeforeUnmount(() => {
-  observer?.disconnect()
+watch(sentinel, (element, _, cleanup) => {
+  if (!element) return
+  const observer = new IntersectionObserver(entries => {
+    if (element === sentinel.value && entries[0]?.isIntersecting) visibleCount.value += PAGE
+  })
+  observer.observe(element)
+  cleanup(() => observer.disconnect())
 })
 
 // ---------- 删除 ----------
@@ -105,12 +105,12 @@ async function deleteRecord(record: PublishRecord): Promise<void> {
   }
 }
 
-const retryingId = ref<string | null>(null)
-
-async function retrySites(record: PublishRecord, sites: PublishSite[]): Promise<void> {
-  retryingId.value = record.id
+async function requestRetry(record: PublishRecord, sites: PublishSite[]): Promise<LocalPublishResult> {
   try {
-    const response = await window.api.localPublish(toPlain({
+    const data = toPlain(app.data)
+    const group = data.groups.find(item => item.id === record.groupId)
+    await window.api.saveStore(data)
+    return await window.api.localPublish(toPlain({
       recordId: record.id,
       torrentFileName: record.torrentFileName,
       groupId: record.groupId,
@@ -129,18 +129,33 @@ async function retrySites(record: PublishRecord, sites: PublishSite[]): Promise<
       nyaaInformation: record.nyaaInformation,
       nyaaHidden: record.nyaaHidden,
       nyaaRemake: record.nyaaRemake
-    }))
-    for (const next of response.sites) {
-      const index = record.siteResults.findIndex((item) => item.site === next.site)
-      if (index >= 0) record.siteResults[index] = next
-      else record.siteResults.push(next)
-    }
+    }), group)
+  } catch (error) {
+    return { ok: false, sites: [], error: String(error) }
+  }
+}
+
+async function retrySites(record: PublishRecord, sites: PublishSite[]): Promise<void> {
+  if (publish.busy || record.mode !== 'local') return
+  const requested = record.siteResults.filter(item => !item.ok && sites.includes(item.site)).map(item => item.site)
+  if (!requested.length) return
+  publish.retryingId = record.id
+  try {
+    const response = await requestRetry(record, requested)
+    record.siteResults = record.siteResults.map(item => {
+      if (item.ok || !requested.includes(item.site)) return item
+      return response.sites.find(next => next.site === item.site) ?? {
+        site: item.site, ok: false, error: response.error || t('publish.failed')
+      }
+    })
     const failed = record.siteResults.filter((item) => !item.ok)
     record.status = failed.length ? 'failed' : 'ok'
     record.message = failed.length ? failed.map((item) => `${SITE_LABELS[item.site]}: ${item.error ?? t('publish.failed')}`).join('；') : undefined
-    if (failed.length === 0) void window.api.removeLocalArchive(record.id)
+    if (failed.length === 0) await window.api.removeLocalArchive(record.id)
+  } catch (error) {
+    record.message = String(error)
   } finally {
-    retryingId.value = null
+    publish.retryingId = null
   }
 }
 </script>
@@ -167,7 +182,7 @@ async function retrySites(record: PublishRecord, sites: PublishSite[]): Promise<
       </div>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto p-4">
+    <div :key="app.data.settings.publishMode" class="min-h-0 flex-1 overflow-y-auto p-4" data-probe="records-list">
       <div v-if="visibleRecords.length === 0" class="py-16 text-center text-sm text-muted-foreground">
         {{ t('common.empty') }}
       </div>
@@ -191,7 +206,8 @@ async function retrySites(record: PublishRecord, sites: PublishSite[]): Promise<
               :record="r"
               :can-delete="canDelete(r)"
               :deleting="deletingId === r.id"
-              :retrying="retryingId === r.id"
+              :retrying="publish.retryingId === r.id"
+              :retry-disabled="publish.busy"
               @delete="deleteRecord"
               @retry="retrySites"
             />
@@ -207,15 +223,15 @@ async function retrySites(record: PublishRecord, sites: PublishSite[]): Promise<
           :record="r"
           :can-delete="canDelete(r)"
           :deleting="deletingId === r.id"
-          :retrying="retryingId === r.id"
+          :retrying="publish.retryingId === r.id"
+          :retry-disabled="publish.busy"
           @delete="deleteRecord"
           @retry="retrySites"
         />
       </div>
 
       <!-- 懒加载哨兵 -->
-      <div ref="sentinel" class="h-8" />
-      <div v-if="visibleCount < sortedRecords.length" class="pb-4 text-center text-xs text-muted-foreground">
+      <div v-if="visibleCount < sortedRecords.length" :key="visibleCount" ref="sentinel" class="py-4 text-center text-xs text-muted-foreground">
         {{ t('records.loadMore') }}（{{ visibleCount }}/{{ sortedRecords.length }}）
       </div>
     </div>

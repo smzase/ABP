@@ -14,12 +14,13 @@
     "build:web": "vite build",
     "typecheck": "node scripts/go.mjs tool mygo generate && vue-tsc --noEmit",
     "lint": "eslint .",
-    "test": "node scripts/run-checks.mjs && node scripts/go.mjs test .",
+    "test": "node scripts/run-checks.mjs && node scripts/check-web.mjs && node scripts/go.mjs test .",
     "probe": "node scripts/probe.mjs",
     "smoke": "node scripts/probe.mjs --fresh",
     "pack:win": "npm run build -- -platform windows/amd64",
     "pack:mac": "npm run build -- -platform darwin/universal",
-    "pack:linux": "npm run build -- -platform linux/amd64"
+    "pack:linux": "npm run build -- -platform linux/amd64",
+    "appimage": "bash scripts/appimage.sh"
   },
   "devDependencies": {
     "@codemirror/view": "^6.43.11",

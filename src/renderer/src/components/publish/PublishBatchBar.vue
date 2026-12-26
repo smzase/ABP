@@ -65,17 +65,17 @@ async function publish(): Promise<void> {
   <div class="flex items-center gap-4">
     <UiTooltip v-if="!localMode" :content="t('publish.previewHint')">
       <label class="flex cursor-pointer items-center gap-2 text-sm">
-        <UiSwitch v-model="preview" />
+        <UiSwitch v-model="preview" :disabled="store.publishing" />
         {{ t('publish.preview') }}
       </label>
     </UiTooltip>
 
     <label v-if="!localMode" class="flex cursor-pointer items-center gap-2 text-sm">
-      <UiSwitch v-model="allNyaa" />
+      <UiSwitch v-model="allNyaa" :disabled="store.publishing" />
       {{ t('publish.nyaa') }}
     </label>
 
-    <UiSelect v-if="(!localMode && anyNyaa) || (localMode && localSites.includes('nyaa'))" v-model="nyaaCategory" class="w-56" :title="t('publish.nyaaCategory')">
+    <UiSelect v-if="(!localMode && anyNyaa) || (localMode && localSites.includes('nyaa'))" v-model="nyaaCategory" :disabled="store.publishing" class="w-56" :title="t('publish.nyaaCategory')">
       <UiSelectItem v-for="c in NYAA_CATEGORIES" :key="c.code" :value="c.code">{{ c.code }} · {{ c.label }}</UiSelectItem>
     </UiSelect>
 
@@ -88,7 +88,7 @@ async function publish(): Promise<void> {
         <UiButton disabled>{{ `${t('publish.publish')} (${pendingCount})` }}</UiButton>
       </span>
     </UiTooltip>
-    <UiButton v-else :disabled="store.publishing || pendingCount === 0" @click="publish">
+    <UiButton v-else data-probe="publish-batch" :disabled="store.busy || pendingCount === 0" @click="publish">
       {{ store.publishing ? t('publish.publishing') : `${t('publish.publish')} (${pendingCount})` }}
     </UiButton>
   </div>
