@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FolderOpen, FolderPen, Loader2, RotateCcw } from '@lucide/vue'
 import { useAppStore } from '@renderer/stores/app.ts'
 import { toPlain } from '@shared/plain.ts'
 import { confirm } from '@renderer/lib/confirm.ts'
 import UiButton from '@renderer/components/ui/UiButton.vue'
+import UiInput from '@renderer/components/ui/UiInput.vue'
 import FontSelect from './FontSelect.vue'
 
 const app = useAppStore()
@@ -17,6 +18,43 @@ const dataMessage = ref('')
 const fonts = ref<string[]>([])
 const fontLoading = ref(false)
 const fontError = ref('')
+
+const REFRESH_PRESETS = [
+  { minutes: 0, labelKey: 'settings.btManageRefreshOff' },
+  { minutes: 15, labelKey: 'settings.btManageRefresh15m' },
+  { minutes: 30, labelKey: 'settings.btManageRefresh30m' },
+  { minutes: 60, labelKey: 'settings.btManageRefresh1h' },
+  { minutes: 120, labelKey: 'settings.btManageRefresh2h' },
+  { minutes: 360, labelKey: 'settings.btManageRefresh6h' },
+  { minutes: 1440, labelKey: 'settings.btManageRefresh24h' }
+] as const
+
+const refreshMinutesText = ref(String(app.data.settings.btManageAutoRefreshMinutes))
+watch(() => app.data.settings.btManageAutoRefreshMinutes, value => {
+  if (Number(refreshMinutesText.value) !== value) refreshMinutesText.value = String(value)
+})
+
+function setRefreshMinutes(minutes: number): void {
+  const clamped = Math.max(0, Math.min(10080, Math.floor(minutes)))
+  app.data.settings.btManageAutoRefreshMinutes = clamped
+  refreshMinutesText.value = String(clamped)
+}
+
+function onRefreshInput(value: string): void {
+  refreshMinutesText.value = value
+  const trimmed = value.trim()
+  if (trimmed === '') return
+  const parsed = Number(trimmed)
+  if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 10080) {
+    app.data.settings.btManageAutoRefreshMinutes = Math.floor(parsed)
+  }
+}
+
+function normalizeRefreshInput(): void {
+  const parsed = Number(refreshMinutesText.value.trim())
+  if (!Number.isFinite(parsed) || parsed < 0) setRefreshMinutes(60)
+  else setRefreshMinutes(parsed)
+}
 
 async function loadFonts(): Promise<void> {
   if (fontLoading.value) return
@@ -85,6 +123,34 @@ async function changeDirectory(): Promise<void> {
         </div>
       </div>
       <p class="rounded-md border bg-muted/40 p-3 text-base" data-probe="font-preview">{{ t('settings.fontPreview') }}</p>
+    </section>
+    <section class="flex flex-col gap-3 border-t pt-5" data-probe="bt-manage-refresh-settings">
+      <h3 class="font-medium">{{ t('settings.btManageSection') }}</h3>
+      <p class="text-sm text-muted-foreground">{{ t('settings.btManageRefreshHint') }}</p>
+      <div class="flex flex-wrap gap-1.5">
+        <UiButton
+          v-for="preset in REFRESH_PRESETS"
+          :key="preset.minutes"
+          size="sm"
+          :variant="app.data.settings.btManageAutoRefreshMinutes === preset.minutes ? 'default' : 'outline'"
+          @click="setRefreshMinutes(preset.minutes)"
+        >
+          {{ t(preset.labelKey) }}
+        </UiButton>
+      </div>
+      <div class="flex items-center gap-2">
+        <UiInput
+          :model-value="refreshMinutesText"
+          type="number"
+          min="0"
+          max="10080"
+          class="w-32"
+          data-probe="bt-manage-refresh-minutes"
+          @update:model-value="onRefreshInput"
+          @blur="normalizeRefreshInput"
+        />
+        <span class="text-sm text-muted-foreground">{{ t('settings.btManageRefreshUnit') }}</span>
+      </div>
     </section>
   </div>
 </template>

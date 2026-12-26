@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -121,16 +122,28 @@ func uploadRequest(site string, account Account, data Upload, file Torrent) (req
 		field = "file"
 		fields = url.Values{"category_tag_id": {"549ef207fe682f7549f1ea90"}, "title": {data.Title}, "introduction": {data.Description}, "tag_ids": {""}, "btskey": {"undefined"}, "team_id": {data.Team}}
 	case "acgrip":
-		call.address = account.APIURL
-		if call.address == "" {
-			call.address = sites[site] + "/api/post"
+		base, err := acgripBaseURL(account.APIURL)
+		if err != nil {
+			return call, err
 		}
-		call.headers["X-API-TOKEN"] = account.Token
-		field = "post[torrent]"
-		fields = url.Values{"post[category_id]": {"1"}, "post[series_id]": {"0"}, "post[title]": {data.Title}, "post[content]": {data.Description}}
+		call.address = base + "/posts"
+		call.headers["Authorization"] = "Bearer " + normalizeAcgripToken(account.Token)
+		body := Document{
+			"title":          data.Title,
+			"category_id":    1,
+			"content":        data.Description,
+			"content_format": "markdown",
+			"torrent":        base64.StdEncoding.EncodeToString(file.Bytes),
+		}
 		if account.Team {
-			fields.Set("post[post_as_team]", "1")
+			if teamID, parseErr := strconv.Atoi(strings.TrimSpace(data.Team)); parseErr == nil && teamID > 0 {
+				body["team_id"] = teamID
+			} else if account.PublishGroup != nil && *account.PublishGroup > 0 {
+				body["team_id"] = *account.PublishGroup
+			}
 		}
+		err = call.postJSON(body)
+		return call, err
 	default:
 		return call, errors.New("未知发布站点")
 	}

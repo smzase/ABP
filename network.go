@@ -248,12 +248,63 @@ func (network *Network) Query(ctx context.Context, action, value, key string, li
 		call.address = "https://api.bgm.tv/v0/subjects/" + value
 		call.headers["User-Agent"] = "AniBT-Publish/0.1"
 	case "bangumi", "subtitleGroup", "publishGroup":
+		call.timeout = 8 * time.Second
 		call.address = "https://api.mikanani.me/api/" + action + "/search/" + url.PathEscape(value)
+	case "mikanSearch", "mikanSeason", "mikanDetail":
+		path := "/api/v1/bangumi"
+		switch action {
+		case "mikanSearch":
+			keyword := strings.TrimSpace(value)
+			if keyword == "" || limit < 1 {
+				return Reply{}, errors.New("无效的蜜柑搜索关键词或页码")
+			}
+			path = "/api/v1/search?" + url.Values{"q": {keyword}, "page": {strconv.Itoa(limit)}, "pageSize": {"100"}}.Encode()
+		case "mikanDetail":
+			id, err := strconv.Atoi(value)
+			if err != nil || id <= 0 {
+				return Reply{}, errors.New("无效的蜜柑番剧 ID")
+			}
+			path += "/" + strconv.Itoa(id)
+		}
+		call.headers["Accept"] = "application/json"
+		call.timeout = 5 * time.Second
+		call.address = sites["mikan"] + path
+		reply, err := network.send(ctx, call)
+		if ctx.Err() != nil || network.offline || (err == nil && reply.Status < 500) {
+			return reply, err
+		}
+		call.address = "https://mikanime.tv" + path
 	case "convert":
 		call.address = "https://api.zhconvert.org/convert"
 		call.method = "POST"
 		call.headers["Content-Type"] = "application/x-www-form-urlencoded"
 		call.body = []byte(url.Values{"text": {value}, "converter": {"Traditional"}}.Encode())
+	case "anibtGroups":
+		id, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || id <= 0 {
+			return Reply{}, errors.New("无效的 bgmId")
+		}
+		call.address = anibt + "/api/anime/groups?bgmId=" + strconv.Itoa(id)
+	case "anibtRssAnime":
+		rawId, rawSlug, _ := strings.Cut(value, "|")
+		id, err := strconv.Atoi(strings.TrimSpace(rawId))
+		if err != nil || id <= 0 {
+			return Reply{}, errors.New("无效的 bgmId")
+		}
+		params := url.Values{"bgmId": {strconv.Itoa(id)}, "limit": {"100"}}
+		if slug := strings.TrimSpace(rawSlug); slug != "" {
+			if !validSlug(slug) {
+				return Reply{}, errors.New("无效的字幕组 slug")
+			}
+			params.Set("groupSlug", slug)
+		}
+		call.address = anibt + "/rss/anime.xml?" + params.Encode()
+	case "anibtRssGroup":
+		slug := strings.TrimSpace(value)
+		if !validSlug(slug) {
+			return Reply{}, errors.New("无效的字幕组 slug")
+		}
+		call.address = anibt + "/rss/group/" + url.PathEscape(slug) + ".xml?limit=100"
 	default:
 		return Reply{}, errors.New("未知的查询")
 	}

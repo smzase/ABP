@@ -173,10 +173,6 @@ func transferSecrets(doc Document, secrets map[string]string, saving bool) {
 			if site == "anibt" && !saving && secrets[id] != "" {
 				account["apiKey"] = secrets[id]
 			}
-			if site == "nyaa" {
-				delete(secrets, id+"/nyaa/cookies")
-				account["cookies"] = []any{}
-			}
 			transfer(account, id+"/"+site+"/", false)
 			if !saving && !hasWeb && site == "anibt" {
 				cookies, _ := account["cookies"].([]any)

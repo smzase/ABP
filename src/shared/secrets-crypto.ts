@@ -96,7 +96,6 @@ export function collectSecrets(groups: GroupAccount[], web?: AnibtWebAccount): S
     for (const site of PUBLISH_SITES) {
       const account = g.sites[site]
       for (const field of SITE_SECRET_FIELDS) {
-        if (site === 'nyaa' && field === 'cookies') continue
         const value = account[field]
         if (field === 'cookies') {
           if (value.length > 0) out[secretKey(g.id, site, field)] = JSON.stringify(value)
@@ -126,7 +125,6 @@ export function mergeSecrets(groups: GroupAccount[], secrets: SecretMap, web?: A
     for (const site of PUBLISH_SITES) {
       const account = group.sites[site]
       for (const field of SITE_SECRET_FIELDS) {
-        if (site === 'nyaa' && field === 'cookies') continue
         const value = secrets[secretKey(group.id, site, field)]
         if (!value) continue
         if (field === 'cookies') {

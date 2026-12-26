@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { registerHooks } from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -46,6 +47,8 @@ import { formatDescription, markdownToBbcode, markdownToHtml } from '../src/shar
 import {
   buildMikanRequestBody,
   mikanEpisodeUrl,
+  parseMikanBangumi,
+  parseMikanPage,
   parseMikanSearchItems,
   selectMikanBangumiMatch
 } from '../src/shared/mikan.ts'
@@ -55,10 +58,14 @@ import { PUBLISH_SITES } from '../src/shared/types.ts'
 import { anibtPathname, anibtSignInUrl, isAnibtWebUrl, hasAnibtWebSession, localizedAnibtUrl } from '../src/shared/anibt-web.ts'
 import { dashboardDestinationUrl, dashboardLocation } from '../src/shared/dashboard-navigation.ts'
 import {
+  ACGRIP_API_BASE,
+  ACGRIP_SANDBOX_API_BASE,
   defaultSiteAccount,
   acgripPostAsTeamValue,
   evaluateDmhyLoginResponse,
   isSiteConfigured,
+  isValidAcgripApiBase,
+  normalizeAcgripApiBase,
   normalizeAcgripToken,
   siteConfigurationError,
   SITE_URLS,
@@ -69,6 +76,29 @@ import { validatePublishPayload } from '../src/shared/publish-validate.ts'
 import { parsePublishResponse } from '../src/shared/publish-response.ts'
 import { addTorrent, getTorrent, removeTorrent } from '../src/reference/torrents.ts'
 import { publishSitesSerially } from '../src/shared/local-publish.ts'
+import { foldToSimplified } from '../src/shared/ts-fold.ts'
+import {
+  compactBtTitleKey,
+  extractEpisodeKey,
+  groupTorrentsByEpisode,
+  matchesAnimeAliases,
+  mergeScannedTorrents,
+  parseAcgnxDataHtml,
+  parseAcgripMeResponse,
+  parseAcgripPublicPostsResponse,
+  parseAnibtGroupsResponse,
+  parseAnibtRssXml,
+  parseBangumiMoeTorrents,
+  parseDmhyDeleteConfirmForm,
+  parseDmhyMlistHtml,
+  parseMikanAntiforgeryToken,
+  parseMikanManageHtml,
+  parseNyaaEditHtml,
+  parseNyaaUserHtml,
+  pickSearchKeywords,
+  selectAcgripTeam
+} from '../src/shared/bt-manage.ts'
+import { isSiteManageScanReady, siteManageDeleteError } from '../src/shared/sites.ts'
 // 这里确实要真的 Vue：toPlain 防的就是 Vue 的响应式 Proxy 撞上结构化克隆，
 // 拿普通对象冒充测不出任何东西（vue 本来就在 devDependencies 里）。
 import { reactive, ref } from 'vue'
@@ -683,10 +713,18 @@ ok('Nyaa 仅接受账号密码 API 配置，Cookie 不能替代凭据', () => {
   assert.equal(siteConfigurationError('nyaa', cookies), '请先填写用户名和密码')
   assert.equal(isSiteConfigured('nyaa', cookies), false)
 })
-ok('ACG.RIP 同时接受 tpx 链接与裸 Token，发送前统一为裸 Token', () => {
+ok('ACG.RIP 同时接受 tpx 链接、Bearer 与裸 Token，并兼容旧版 /api/post 迁移到发布 API v1', () => {
   assert.equal(normalizeAcgripToken('tpx://acg.rip/7233-px2fff6ks9eeeeee'), '7233-px2fff6ks9eeeeee')
+  assert.equal(normalizeAcgripToken('Bearer 7233-px2fff6ks9eeeeee'), '7233-px2fff6ks9eeeeee')
   assert.equal(normalizeAcgripToken('7233-px2fff6ks9eeeeee'), '7233-px2fff6ks9eeeeee')
   assert.equal(normalizeAcgripToken('  TPX://ACG.RIP/7233-abc  '), '7233-abc')
+  assert.equal(normalizeAcgripApiBase(''), ACGRIP_API_BASE)
+  assert.equal(normalizeAcgripApiBase('https://acg.rip/api/post'), ACGRIP_API_BASE)
+  assert.equal(normalizeAcgripApiBase('https://acg.rip/api/ncp/sandbox/v1/posts'), ACGRIP_SANDBOX_API_BASE)
+  assert.equal(isValidAcgripApiBase('https://acg.rip/api/post'), true)
+  assert.equal(isValidAcgripApiBase('https://evil.invalid/api/ncp/publish/v1'), false)
+  const migrated = sanitizeAppData({ groups: [{ id: 'g1', name: 'G', sites: { acgrip: { apiUrl: 'https://acg.rip/api/post', apiToken: '7233-abc' } } }] })
+  assert.equal(migrated.groups[0].sites.acgrip.apiUrl, ACGRIP_API_BASE)
 })
 ok('ACG.RIP 联盟发布开关只在开启时发送 post_as_team=1', () => {
   const account = defaultSiteAccount('acgrip')
@@ -700,7 +738,7 @@ ok('动漫花园应用内登录能区分成功、密码错误和验证码错误'
   assert.deepEqual(evaluateDmhyLoginResponse('验证码错误'), { ok: false, message: '验证码错误，请重新输入' })
 })
 ok('无只读验证端点的站点只标为未验证，不发送伪发布检查', () => {
-  for (const site of ['mikan', 'acgrip', 'acgnxAsia', 'acgnxGlobal']) {
+  for (const site of ['mikan', 'acgnxAsia', 'acgnxGlobal']) {
     const result = unavailableCredentialCheck(site)
     assert.equal(result.ok, true, site)
     assert.equal(result.verified, false, site)
@@ -896,27 +934,28 @@ ok('非字符串 / 空串的 key 被丢掉', () => {
   const env = sealSecrets({ g1: 'ok', g2: '', g3: 123 })
   assert.deepEqual(openSecrets(env), { g1: 'ok' })
 })
-ok('多站点敏感字段抽离、Nyaa 旧 Cookie 丢弃、其余字段可还原', () => {
+ok('多站点敏感字段抽离（含 Nyaa 网页管理 Cookie）与还原', () => {
   const doc = sanitizeAppData({ groups: [{ id: 'a', name: 'A', apiKey: 'legacy-key' }] })
   const group = doc.groups[0]
   group.sites.mikan.apiToken = 'mikan-token'
   group.sites.nyaa.username = 'name'
   group.sites.nyaa.password = 'pass'
+  group.sites.nyaa.cookies = [{ name: 'session', value: 'nyaa-web', domain: 'nyaa.si', path: '/', secure: true, httpOnly: true }]
   group.sites.dmhy.cookies = [{ name: 'session', value: 'cookie', domain: '.dmhy.org', path: '/', secure: true, httpOnly: true }]
   const secrets = collectSecrets(doc.groups)
   assert.equal(secrets['a/anibt/apiKey'], 'legacy-key')
   assert.equal(secrets['a/mikan/apiToken'], 'mikan-token')
-  assert.equal(secrets['a/nyaa/cookies'], undefined)
+  assert.ok(secrets['a/nyaa/cookies'].includes('nyaa-web'))
   assert.ok(secrets['a/dmhy/cookies'].includes('cookie'))
   const redacted = redactSecrets(doc.groups)
   assert.equal(redacted[0].sites.anibt.apiKey, '')
   assert.equal(redacted[0].sites.nyaa.password, '')
+  assert.deepEqual(redacted[0].sites.nyaa.cookies, [])
   assert.deepEqual(redacted[0].sites.dmhy.cookies, [])
-  secrets['a/nyaa/cookies'] = JSON.stringify([{ name: 'legacy', value: 'old' }])
   mergeSecrets(redacted, secrets)
   assert.equal(redacted[0].sites.mikan.apiToken, 'mikan-token')
   assert.equal(redacted[0].sites.dmhy.cookies[0].value, 'cookie')
-  assert.deepEqual(redacted[0].sites.nyaa.cookies, [])
+  assert.equal(redacted[0].sites.nyaa.cookies[0].value, 'nyaa-web')
 })
 ok('默认模板 ID 只保留仍存在的模板', () => {
   const valid = sanitizeAppData({
@@ -948,7 +987,18 @@ ok('更新预设只补新词，不覆盖同名用户规则或其他自定义词'
 })
 
 console.log('DMHY publishing identities:')
-await okAsync('动漫花园验证码与检查、直发、并发登录、清除 Cookie 隔离', checkCaptcha)
+const aliases = registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith('@shared/')) {
+      return next(new URL(specifier.replace('@shared/', '../src/shared/'), import.meta.url).href, context)
+    }
+    return next(specifier, context)
+  }
+})
+const [services, { useMikanSearch }] = await Promise.all([
+  import('../src/renderer/src/lib/services.ts'), import('../src/renderer/src/lib/mikan-search.ts')
+]).finally(() => aliases.deregister())
+await okAsync('动漫花园验证码与检查、直发、并发登录、清除 Cookie 隔离', () => checkCaptcha(services))
 const dmhyForm = `<select name="sort_id"><option value="2" label="动画">动画</option></select>
   <select id='team_id' name = 'team_id'>
     <option value='0' label='个人发布'>个人发布</option>
@@ -1042,6 +1092,102 @@ ok('DMHY 发布记录兼容响应页/列表页链接格式和 HTML 实体', () =
 }
 
 console.log('mikan search matching:')
+const series = { id: 4106, title: '药屋少女的呢喃 第三季', titleOriginal: '薬屋のひとりごと 第3期' }
+const episode = { id: 397745, title: '[Nix-Raws] 药屋少女的呢喃 [54]', bangumiId: series.id, bangumiTitle: series.title,
+  bangumiUrl: 'http://mikanani.me/Home/Bangumi/4106', subtitleGroupId: 1256, subtitleGroupName: 'Nix-Raws' }
+ok('Mikan v1 资源按番剧或字幕组 ID 去重，不使用单集 ID 和资源标题', () => {
+  const page = { items: [episode, { ...episode, id: 397746 }, null, { id: 100, title: '无番组' },
+    { ...episode, bangumiId: -1, subtitleGroupId: 12, subtitleGroupName: 'Other' }], hasMore: true }
+  assert.deepEqual(parseMikanPage('bangumi', page, '药屋'), { items: [{ id: 4106, name: series.title }], hasMore: true })
+  assert.deepEqual(parseMikanPage('subtitleGroup', page, 'Nix raws').items, [{ id: 1256, name: 'Nix-Raws' }])
+  assert.deepEqual(parseMikanPage('subtitleGroup', page, '药屋').items, [])
+  assert.equal(parseMikanPage('bangumi', { items: [], hasMore: true }, '药屋').hasMore, false)
+  assert.throws(() => parseMikanPage('bangumi', { error: 'Missing query' }, '药屋'))
+})
+ok('Mikan v1 当季条目和详情分别读取原名与 bgm.tv ID', () => {
+  const items = parseMikanPage('season', { items: [series, { ...series, id: true }, { ...series, id: 0 }] }, '').items
+  assert.deepEqual(items, [{ id: 4106, name: series.title, secondaryName: series.titleOriginal, bgmId: undefined }])
+  assert.equal(parseMikanBangumi({ ...series, bangumiUrl: 'https://bgm.tv/subject/568244' }).bgmId, 568244)
+  assert.equal(parseMikanBangumi({ ...series, bangumiUrl: 'https://example.invalid/subject/4106' }).bgmId, undefined)
+  assert.equal(parseMikanBangumi(episode), null)
+})
+await okAsync('Mikan 新旧目录合并、只读查询、翻页、独立发布组和详情校验', async () => {
+  const original = globalThis.mygo
+  const calls = []
+  const responses = {
+    mikanSearch: { items: [episode], hasMore: true }, mikanSeason: { items: [series] },
+    mikanDetail: { ...series, bangumiUrl: 'https://bgm.tv/subject/568244' },
+    bangumi: [{ BangumiId: 4106, ChsName: series.title, JpnName: series.titleOriginal }, { BangumiId: 4108, ChsName: '未开播' }],
+    subtitleGroup: [], publishGroup: [{ PublishGroupId: 1027, Name: 'Nix-Raws' }]
+  }
+  globalThis.mygo = { callWith: async (method, [action, value, key, page]) => {
+    calls.push([method, action, value, key, page])
+    if (!responses[action]) return { status: 404, text: '{"title":"Not Found"}' }
+    return { status: 200, text: JSON.stringify(responses[action]) }
+  } }
+  try {
+    assert.deepEqual((await services.searchMikan('bangumi', ' ')).data, [])
+    assert.equal(calls.length, 0)
+    const result = await services.searchMikan('bangumi', ' 药屋 ')
+    assert.deepEqual(result.data.map(item => item.id), [4106, 4108])
+    assert.equal(result.data[0].secondaryName, series.titleOriginal)
+    assert.equal(result.hasMore, true)
+    const start = calls.length
+    await services.searchMikan('bangumi', ' 药屋 ', 2)
+    assert.deepEqual(calls.slice(start), [['Network.Query', 'mikanSearch', '药屋', '', 2]])
+    assert.equal((await services.searchMikan('season', '')).data[0].id, 4106)
+    assert.equal((await services.searchMikan('subtitleGroup', 'Nix')).data[0].id, 1256)
+    assert.equal((await services.searchMikan('publishGroup', 'Nix')).data[0].id, 1027)
+    assert.equal(await services.findMikanBangumiId(123, [series.title]), null)
+    delete responses.bangumi
+    assert.equal(await services.findMikanBangumiId(568244, ['其他译名']), 4106)
+    responses.mikanDetail = { ...responses.mikanDetail, id: 99 }
+    assert.equal(await services.findMikanBangumiId(568244, [series.title]), null)
+    delete responses.mikanDetail
+    assert.equal(await services.findMikanBangumiId(568244, [series.title]), null)
+    delete responses.mikanSearch
+    assert.equal((await services.searchMikan('bangumi', '药屋')).ok, false)
+    responses.bangumi = [{ BangumiId: 4106, ChsName: series.title }]
+    assert.equal((await services.searchMikan('bangumi', '药屋')).data[0].id, 4106)
+    assert.ok(calls.every(([method, , , key]) => method === 'Network.Query' && key === ''))
+  } finally {
+    if (original === undefined) delete globalThis.mygo
+    else globalThis.mygo = original
+  }
+})
+await okAsync('Mikan 弹窗忽略过期响应，翻页去重，关闭后清空结果', async () => {
+  const original = globalThis.window
+  const delayed = Promise.withResolvers()
+  const item = { id: 4106, name: series.title }
+  globalThis.window = { api: { searchMikan: async (kind, query, page) => {
+    if (query === 'old') return delayed.promise
+    if (kind === 'season') return { ok: true, data: [item] }
+    if (page === 1) return { ok: true, data: [item], hasMore: true }
+    return { ok: true, data: [item, { id: 4108, name: '另一部' }], hasMore: false }
+  } } }
+  try {
+    const open = ref(true)
+    const { state, search } = useMikanSearch('bangumi', open)
+    state.query = 'old'
+    const pending = search()
+    state.query = '药屋'
+    await search()
+    delayed.resolve({ ok: true, data: [] })
+    await pending
+    assert.equal(state.hasMore, true)
+    await search('more')
+    assert.deepEqual(state.items.map(entry => entry.id), [4106, 4108])
+    assert.equal(state.hasMore, false)
+    await search('season')
+    assert.equal(state.query, '')
+    assert.equal(state.items.length, 1)
+    open.value = false
+    assert.equal(state.items.length, 0)
+  } finally {
+    if (original === undefined) delete globalThis.window
+    else globalThis.window = original
+  }
+})
 ok('Mikan 作品链接使用 info hash；不使用发布组主页，支持大写 hash 并拒绝畸形值', () => {
   const hash = 'cc93508d7cae1b5227126cb6954929d856a6b43e'
   assert.equal(mikanEpisodeUrl(hash.toUpperCase()), `https://mikanani.me/Home/Episode/${hash}`)
@@ -1137,8 +1283,8 @@ ok('Mikan BBCode 使用 SCEditor 兼容的嵌套列表、表格和代码块标�
   assert.match(bbcode, /\[size=4\]\[b\]Setext\[\/b\]\[\/size\]/)
   assert.ok(!bbcode.includes('[list=1]'))
 })
-ok('ACG.RIP 使用 markdown 包裹；Mikan payload 永不含 trackers', () => {
-  assert.equal(formatDescription('acgrip', 'hello'), '[markdown]\n\nhello\n\n[/markdown]')
+ok('ACG.RIP 新版 API 原生支持 Markdown 无需 [markdown] 包裹；Mikan payload 永不含 trackers', () => {
+  assert.equal(formatDescription('acgrip', 'hello'), 'hello')
   const body = buildMikanRequestBody({
     title: 'T', torrentBase64: 'AA==', descriptionBbcode: '[b]x[/b]',
     bangumiId: 3599, subtitleGroupId: 1208, publishGroupId: 984
@@ -1148,6 +1294,229 @@ ok('ACG.RIP 使用 markdown 包裹；Mikan payload 永不含 trackers', () => {
     bangumiId: 3599, subtitleGroupId: 1208, publishGroupId: 984
   })
   assert.equal(Object.hasOwn(body, 'trackers'), false)
+})
+
+console.log('bt-manage:')
+ok('繁简折叠准确覆盖蜜柑的繁体与日文汉字转简体行为，同时保持简繁字幕标签可区分', () => {
+  const trad = '[三明治摆烂组] 亂世千金倪亞·利斯頓轉生為嬌弱千金的弒神武人華麗無雙錄 / Kyouran Reijou Nia Liston / 凶乱令嬢ニア・リストン - 11 - [繁日內嵌][WebRip AVC 8bit 1080P]'
+  const mikan = '[三明治摆烂组] 乱世千金倪亚·利斯顿转生为娇弱千金的弑神武人华丽无双录 / Kyouran Reijou Nia Liston / 凶乱令嬢ニア・リストン - 11 - [繁日内嵌][WebRip AVC 8bit 1080P]'
+  const simp = '[三明治摆烂组] 乱世千金倪亚·利斯顿转生为娇弱千金的弑神武人华丽无双录 / Kyouran Reijou Nia Liston / 凶乱令嬢ニア・リストン - 11 - [简日内嵌][WebRip AVC 8bit 1080P]'
+  assert.equal(foldToSimplified(trad), mikan)
+  assert.equal(compactBtTitleKey(trad), compactBtTitleKey(mikan))
+  assert.notEqual(compactBtTitleKey(trad), compactBtTitleKey(simp))
+  assert.equal(foldToSimplified('世界最強の魔女、始めました'), '世界最强の魔女、始めました')
+  assert.equal(matchesAnimeAliases('世界最强の魔女、始めました - 05', ['世界最強の魔女、始めました']), true)
+  assert.equal(matchesAnimeAliases(mikan, ['亂世千金倪亞·利斯頓轉生為嬌弱千金的弒神武人華麗無雙錄']), true)
+  assert.equal(matchesAnimeAliases('无关作品 - 86', ['86']), false)
+  assert.deepEqual(pickSearchKeywords('乱世千金', ['亂世千金', 'Kyouran Reijou Nia Liston', '凶乱令嬢ニア・リストン'], 4), [
+    '凶乱令嬢ニア・リストン',
+    'Kyouran Reijou Nia Liston',
+    '乱世千金',
+    '亂世千金'
+  ])
+  // Bangumi 长全名含副标题与异体间隔号 ‧ 时，优先提取短主标题并同时保留简繁关键词
+  const niaKeywords = pickSearchKeywords(
+    '乱世千金倪亚‧利斯顿转生为娇弱千金的弑神武人华丽无双录',
+    [
+      '凶乱令嬢ニア・リストン 病弱令嬢に転生した神殺しの武人の華麗なる無双録',
+      'Kyouran Reijou Nia Liston: Byoujaku Reijou ni Tensei shita Kamigoroshi no Bujin',
+      '亂世千金倪亞·利斯頓轉生為嬌弱千金的弒神武人華麗無雙錄'
+    ],
+    4
+  )
+  assert.deepEqual(niaKeywords, [
+    '凶乱令嬢ニア・リストン',
+    'Kyouran Reijou Nia Liston',
+    '乱世千金倪亚',
+    '亂世千金倪亞'
+  ])
+  assert.equal(
+    matchesAnimeAliases(
+      '[三明治摆烂组] 亂世千金倪亞·利斯頓轉生為嬌弱千金的弒神武人華麗無雙錄 / Kyouran Reijou Nia Liston / 凶乱令嬢ニア・リストン - 01 - [繁日內嵌]',
+      ['乱世千金倪亚‧利斯顿转生为娇弱千金的弑神武人华丽无双录']
+    ),
+    true
+  )
+})
+
+ok('各 BT 站点列表与确认表单解析（AniBT / Mikan / Nyaa / DMHY / Bangumi.moe / AcgnX）', () => {
+  const hash = 'ae6d10896a505995de4329ea6ba95e758142a549'
+  const anibtXml = `<rss><channel><item><title>[组] Test - 11</title><anibt:releaseId>rel_abc123</anibt:releaseId><anibt:releasePageUrl>https://anibt.net/release/rel_abc123</anibt:releasePageUrl><anibt:fileSize>496170000</anibt:fileSize><pubDate>Sun, 19 Dec 2026 12:25:00 +0800</pubDate><torrent><infohash>${hash}</infohash></torrent></item></channel></rss>`
+  const anibtRss = parseAnibtRssXml(anibtXml)
+  assert.equal(anibtRss.length, 1)
+  assert.equal(anibtRss[0].remoteId, 'rel_abc123')
+  assert.equal(anibtRss[0].infoHash, hash)
+
+  const anibtGroups = parseAnibtGroupsResponse({
+    data: {
+      groups: [{
+        slug: 'demo-sub',
+        name: 'Demo',
+        items: [{ releaseId: 'rel_abc123', title: '[组] Test - 11', magnet: `magnet:?xt=urn:btih:${hash}`, size: 1024, publishedAt: 1700000000000 }]
+      }]
+    }
+  }, 'demo-sub')
+  assert.equal(anibtGroups.length, 1)
+  assert.equal(anibtGroups[0].infoHash, hash)
+
+  const mikanHtml = `<html><form><input name="__RequestVerificationToken" value="tok123" /></form><a href="/Account/Manage">m</a><table class="yz-table"><tbody id="yz-manage-rows"><tr data-hash="${hash}"><td class="yz-manage__name"><a class="yz-table__name" href="/Home/Episode/${hash}">[三明治摆烂组] 乱世千金 - 11 - [繁日内嵌]</a></td><td class="yz-table__size">473.2 MB</td><td class="yz-table__time">2026/12/19 12:25</td></tr></tbody></table></html>`
+  assert.equal(parseMikanAntiforgeryToken(mikanHtml), 'tok123')
+  const mikan = parseMikanManageHtml(mikanHtml)
+  assert.equal(mikan.loggedIn, true)
+  assert.equal(mikan.releases.length, 1)
+  assert.equal(mikan.releases[0].infoHash, hash)
+  const mikanClassicHtml = `<html><a href="/Account/Manage">m</a><table class="table table-striped"><tbody><tr><td><a class="magnet-link-wrap" href="/Home/Episode/${hash}">[三明治摆烂组] 世界最强の魔女 - 10</a></td><td>375.7 MB</td><td>2026/12/16 02:04</td></tr></tbody></table></html>`
+  const mikanClassic = parseMikanManageHtml(mikanClassicHtml)
+  assert.equal(mikanClassic.loggedIn, true)
+  assert.equal(mikanClassic.releases.length, 1)
+  assert.equal(mikanClassic.releases[0].infoHash, hash)
+  assert.equal(mikanClassic.releases[0].sizeText, '375.7 MB')
+  assert.equal(parseMikanManageHtml('<form action="/Account/Login"></form>').loggedIn, false)
+
+  const nyaaHtml = `<table class="torrent-list"><tbody><tr><td>cat</td><td colspan="2"><a href="/view/2198893" title="[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌]">[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌]</a></td><td><a href="magnet:?xt=urn:btih:${hash}">m</a></td><td>473.2 MiB</td><td data-timestamp="1797654306">2026-12-19</td></tr></tbody></table>`
+  const nyaa = parseNyaaUserHtml(nyaaHtml)
+  assert.equal(nyaa.releases.length, 1)
+  assert.equal(nyaa.releases[0].remoteId, '2198893')
+  assert.equal(nyaa.releases[0].infoHash, hash)
+  assert.equal(parseNyaaEditHtml('<form method="POST"><input name="delete" type="submit" value="Delete"></form>').canDelete, true)
+  assert.equal(parseNyaaEditHtml('<form><input name="username"><input name="password"></form>').isLoginPage, true)
+
+  const dmhyHtml = `<table id="topic_list"><tbody><tr><td>2026/12/19 12:25</td><td>動畫</td><td class="title"><a href="/topics/view/733016_test.html">[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌]</a></td><td><a href="/topics/del/id/733016">删除</a></td></tr></tbody></table>`
+  const dmhy = parseDmhyMlistHtml(dmhyHtml, 'https://www.dmhy.org', 'team')
+  assert.equal(dmhy.releases.length, 1)
+  assert.equal(dmhy.releases[0].remoteId, '733016')
+  assert.equal(dmhy.releases[0].scope, 'team')
+  const dmhyConfirm = parseDmhyDeleteConfirmForm('<form id="uploadForm" method="post"><input type="hidden" name="op" value="del"><input type="hidden" name="bt_data_id" value="733016"></form>')
+  assert.equal(dmhyConfirm.ok, true)
+  assert.deepEqual(dmhyConfirm.fields, { op: 'del', bt_data_id: '733016' })
+
+  const moe = parseBangumiMoeTorrents({
+    page_count: 2,
+    torrents: [{ _id: '6b260723992853e4c9794688', title: '[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌]', infoHash: hash, size: '496.17 MB', publish_time: '2026-12-19T04:25:07.766Z', team_id: 'teamA', uploader_id: 'u1' }]
+  }, 'team')
+  assert.equal(moe.pageCount, 2)
+  assert.equal(moe.rawCount, 1)
+  assert.equal(moe.releases[0].remoteId, '6b260723992853e4c9794688')
+  // 萌番组搜索结果按 teamId 严格隔离，且由 count 正确推导总页数
+  const moeSearch = parseBangumiMoeTorrents({
+    count: 40,
+    torrents: [
+      { _id: 'other1', title: '[其他组] 才女的侍从 - 01', infoHash: hash, team_id: 'teamOther', uploader_id: 'u2' },
+      { _id: 'mine1', title: '[三明治摆烂组] 才女的侍从 - 01', infoHash: hash, team_id: 'teamA', uploader_id: 'u1' }
+    ]
+  }, 'team', { teamId: 'teamA' })
+  assert.equal(moeSearch.totalCount, 40)
+  assert.equal(moeSearch.pageCount, 4)
+  assert.equal(moeSearch.rawCount, 2)
+  assert.equal(moeSearch.releases.length, 1)
+  assert.equal(moeSearch.releases[0].remoteId, 'mine1')
+
+  const acgnxHtml = `<table class="list_style"><tbody><tr><td>2026/12/19</td><td>動畫</td><td><a href="show-${hash}.html">[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌]</a></td><td>473.2MB</td><td>正常</td><td><a href="user.php?o=data&amp;act=edit&amp;id=1030221&amp;type=team">e</a></td></tr></tbody></table>`
+  const acgnx = parseAcgnxDataHtml(acgnxHtml, 'acgnxAsia', 'https://share.acgnx.se', 'team')
+  assert.equal(acgnx.releases.length, 1)
+  assert.equal(acgnx.releases[0].remoteId, '1030221')
+  assert.equal(acgnx.releases[0].infoHash, hash)
+  assert.equal(parseAcgnxDataHtml('<title>Just a moment...</title>', 'acgnxAsia', 'https://share.acgnx.se', 'team').isChallenge, true)
+
+  const acgripMe = parseAcgripMeResponse({
+    data: { id: 7233, display_name: 'smzase', teams: [{ id: 203, name: '三明治摆烂组', role: 'member' }] }
+  })
+  assert.equal(acgripMe?.id, 7233)
+  assert.equal(acgripMe?.teams.length, 1)
+  assert.deepEqual(selectAcgripTeam(acgripMe?.teams ?? [], ''), { ok: true, team: { id: 203, name: '三明治摆烂组', role: 'member' } })
+  assert.equal(selectAcgripTeam(acgripMe?.teams ?? [], '不存在的组').ok, false)
+  assert.equal(selectAcgripTeam([{ id: 1, name: 'A', role: 'm' }, { id: 2, name: 'B', role: 'm' }], '').ok, false)
+  const acgripPosts = parseAcgripPublicPostsResponse({
+    data: { items: [{ id: 370329, title: '[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌]', info_hash: hash, content_size_bytes: 496165886, created_at: '2026-12-19T04:25:05Z' }] }
+  }, 'team')
+  assert.equal(acgripPosts.length, 1)
+  assert.equal(acgripPosts[0].remoteId, '370329')
+  assert.equal(acgripPosts[0].infoHash, hash)
+  assert.equal(acgripPosts[0].url, 'https://acg.rip/t/370329')
+})
+
+ok('跨站聚合按 infoHash 与繁简折叠归并同一资源，保留原繁体标题且不误清失败站点', () => {
+  const hash = 'ae6d10896a505995de4329ea6ba95e758142a549'
+  const hashSimp = '1111111111111111111111111111111111111111'
+  const tradTitle = '[三明治摆烂组] 亂世千金 - 11 - [繁日內嵌][WebRip AVC 8bit 1080P]'
+  const mikanTitle = '[三明治摆烂组] 乱世千金 - 11 - [繁日内嵌][WebRip AVC 8bit 1080P]'
+  const simpTitle = '[三明治摆烂组] 乱世千金 - 11 - [简日内嵌][WebRip AVC 8bit 1080P]'
+
+  const merged = mergeScannedTorrents(
+    [],
+    {
+      mikan: [
+        { site: 'mikan', remoteId: hash, infoHash: hash, title: mikanTitle, url: 'https://mikanani.me/Home/Episode/' + hash, sizeText: '473.2 MB', publishedAt: 1000, status: 'active' },
+        { site: 'mikan', remoteId: hashSimp, infoHash: hashSimp, title: simpTitle, url: 'https://mikanani.me/Home/Episode/' + hashSimp, sizeText: '470 MB', publishedAt: 1000, status: 'active' }
+      ],
+      nyaa: [
+        { site: 'nyaa', remoteId: '2198893', infoHash: hash, title: tradTitle, url: 'https://nyaa.si/view/2198893', sizeText: '473.2 MiB', publishedAt: 2000, status: 'active' }
+      ],
+      dmhy: [
+        { site: 'dmhy', remoteId: '733016', infoHash: '', title: tradTitle, url: 'https://www.dmhy.org/topics/view/733016.html', sizeText: '', publishedAt: 1500, status: 'active' }
+      ]
+    },
+    new Set(['mikan', 'nyaa', 'dmhy']),
+    ['乱世千金', '亂世千金']
+  )
+  assert.equal(merged.length, 2)
+  const tradItem = merged.find(item => item.infoHash === hash)
+  assert.ok(tradItem)
+  assert.equal(tradItem.title, tradTitle)
+  assert.equal(tradItem.episodeKey, '11')
+  assert.equal(Object.keys(tradItem.sites).sort().join(','), 'dmhy,mikan,nyaa')
+  assert.equal(extractEpisodeKey(tradTitle, ['亂世千金']), '11')
+  assert.equal(groupTorrentsByEpisode(merged).length, 1)
+
+  const refreshed = mergeScannedTorrents(
+    merged,
+    { mikan: [tradItem.sites.mikan] },
+    new Set(['mikan']),
+    ['乱世千金']
+  )
+  const refreshedTrad = refreshed.find(item => item.infoHash === hash)
+  const refreshedSimp = refreshed.find(item => item.infoHash === hashSimp)
+  assert.equal(refreshedTrad?.sites.nyaa?.status, 'active')
+  assert.equal(refreshedTrad?.sites.mikan?.status, 'active')
+  assert.equal(refreshedSimp?.sites.mikan?.status, 'deleted')
+})
+
+ok('BT发布管理配置与自动刷新间隔清洗兼容旧文档与异常值', () => {
+  assert.equal(sanitizeAppData({}).settings.btManageAutoRefreshMinutes, 60)
+  assert.equal(sanitizeAppData({ settings: { btManageAutoRefreshMinutes: 0 } }).settings.btManageAutoRefreshMinutes, 0)
+  assert.equal(sanitizeAppData({ settings: { btManageAutoRefreshMinutes: -5 } }).settings.btManageAutoRefreshMinutes, 60)
+  const clean = sanitizeAppData({
+    btManagedAnimes: [{
+      id: 'a1',
+      groupId: 'g1',
+      title: '测试番剧',
+      aliases: ['测试番剧', ' 测试番剧 ', ''],
+      torrents: [{
+        key: 'hash:' + 'a'.repeat(40),
+        infoHash: 'A'.repeat(40),
+        title: 'Test - 01',
+        episodeKey: '01',
+        sites: {
+          mikan: { remoteId: 'a'.repeat(40), infoHash: 'A'.repeat(40), title: 'Test - 01', url: 'https://mikanani.me', status: 'active' },
+          acgrip: { remoteId: '370329', infoHash: 'A'.repeat(40), title: 'Test - 01', url: 'https://acg.rip/t/370329', status: 'active' },
+          unknownSite: { remoteId: '1', infoHash: '', title: 'ignored', url: '', status: 'active' }
+        }
+      }]
+    }]
+  })
+  assert.equal(clean.btManagedAnimes.length, 1)
+  assert.deepEqual(clean.btManagedAnimes[0].aliases, ['测试番剧'])
+  assert.equal(clean.btManagedAnimes[0].torrents[0].sites.mikan?.infoHash, 'a'.repeat(40))
+  assert.equal(clean.btManagedAnimes[0].torrents[0].sites.acgrip?.remoteId, '370329')
+  assert.equal('unknownSite' in clean.btManagedAnimes[0].torrents[0].sites, false)
+
+  const anibtNoDelete = { ...defaultSiteAccount('anibt'), apiKey: 'k', scopes: ['releases:publish'] }
+  assert.equal(isSiteManageScanReady('anibt', anibtNoDelete), true)
+  assert.match(siteManageDeleteError('anibt', anibtNoDelete), /releases:delete/)
+  assert.equal(siteManageDeleteError('nyaa', { ...defaultSiteAccount('nyaa'), username: 'u', password: 'p' }) !== '', true)
+  assert.equal(isSiteManageScanReady('acgrip', { ...defaultSiteAccount('acgrip'), apiToken: '7233-abc' }), true)
+  assert.equal(siteManageDeleteError('acgrip', { ...defaultSiteAccount('acgrip'), apiToken: '7233-abc' }), '')
+  assert.equal(siteManageDeleteError('acgrip', defaultSiteAccount('acgrip')) !== '', true)
 })
 
 console.log(`\n全部通过：${passed} 项`)

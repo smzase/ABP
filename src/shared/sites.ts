@@ -1,5 +1,7 @@
 import {
+  BT_MANAGE_SITES,
   PUBLISH_SITES,
+  type BtManageSite,
   type GroupAccount,
   type PublishSite,
   type SiteAccountConfig,
@@ -38,13 +40,36 @@ export const SITE_DESCRIPTION_FORMAT: Record<PublishSite, 'markdown' | 'html' | 
   acgnxAsia: 'html',
   acgnxGlobal: 'html',
   bangumiMoe: 'html',
-  // ACG.RIP accepts Markdown inside [markdown] blocks.
+  // ACG.RIP Publish API v1 accepts raw Markdown via content_format: "markdown".
   acgrip: 'markdown'
 }
 
-/** ACG.RIP 文档展示 tpx:// 链接，但 HTTP API 的 X-API-TOKEN 只接收链接末尾的裸 Token。 */
+export const ACGRIP_API_BASE = 'https://acg.rip/api/ncp/publish/v1'
+export const ACGRIP_SANDBOX_API_BASE = 'https://acg.rip/api/ncp/sandbox/v1'
+
+/** 规范化 ACG.RIP Token：兼容旧版 tpx://acg.rip/... 链接与误粘贴的 Bearer 前缀。 */
 export function normalizeAcgripToken(value: string): string {
-  return value.trim().replace(/^tpx:\/\/(?:www\.)?acg\.rip\/+/i, '')
+  return value
+    .trim()
+    .replace(/^Bearer\s+/i, '')
+    .replace(/^tpx:\/\/(?:www\.)?acg\.rip\/+/i, '')
+    .trim()
+}
+
+/** 规范化 ACG.RIP 新版发布 API 基地址；旧版 /api/post 或空值自动映射到生产基地址。 */
+export function normalizeAcgripApiBase(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '')
+  if (!trimmed) return ACGRIP_API_BASE
+  if (/^https:\/\/(?:www\.)?acg\.rip\/api\/post$/i.test(trimmed)) return ACGRIP_API_BASE
+  const stripped = trimmed.replace(/\/(?:posts|me|categories)$/i, '')
+  if (/^https:\/\/(?:www\.)?acg\.rip\/api\/ncp\/publish\/v1$/i.test(stripped)) return ACGRIP_API_BASE
+  if (/^https:\/\/(?:www\.)?acg\.rip\/api\/ncp\/sandbox\/v1$/i.test(stripped)) return ACGRIP_SANDBOX_API_BASE
+  return stripped
+}
+
+export function isValidAcgripApiBase(value: string): boolean {
+  const normalized = normalizeAcgripApiBase(value)
+  return normalized === ACGRIP_API_BASE || normalized === ACGRIP_SANDBOX_API_BASE
 }
 
 function cleanResponseMessage(raw: string, fallback: string): string {
@@ -70,13 +95,10 @@ export function evaluateDmhyLoginResponse(raw: string): { ok: boolean; message: 
 
 /** 这些站点只提供有发布副作用的上传端点，不能用空发布请求冒充凭据验证。 */
 export function unavailableCredentialCheck(
-  site: 'mikan' | 'acgrip' | 'acgnxAsia' | 'acgnxGlobal'
+  site: 'mikan' | 'acgnxAsia' | 'acgnxGlobal'
 ): SiteCheckResult {
   if (site === 'mikan') {
     return { ok: true, verified: false, message: 'API Token 已填写；蜜柑未提供独立验证接口，将在实际发布时验证' }
-  }
-  if (site === 'acgrip') {
-    return { ok: true, verified: false, message: 'API Token 已填写；ACG.RIP 未提供无副作用的验证接口，将在实际发布时验证' }
   }
   return {
     ok: true,
@@ -91,7 +113,7 @@ export function defaultSiteAccount(site: PublishSite): SiteAccountConfig {
     // in the account editor without changing the user's local-mode preference.
     enabled: false,
     apiKey: '',
-    apiUrl: site === 'acgrip' ? 'https://acg.rip/api/post' : '',
+    apiUrl: site === 'acgrip' ? ACGRIP_API_BASE : '',
     apiToken: '',
     uid: '',
     username: '',
@@ -129,7 +151,9 @@ export function isSiteConfigured(site: PublishSite, account: SiteAccountConfig):
   if (site === 'anibt') return account.apiKey.trim().length > 0
   if (site === 'mikan') return account.apiToken.trim().length > 0
   if (site === 'nyaa') return account.username.trim().length > 0 && account.password.length > 0
-  if (site === 'acgrip') return account.apiUrl.trim().length > 0 && normalizeAcgripToken(account.apiToken).length > 0
+  if (site === 'acgrip') {
+    return isValidAcgripApiBase(account.apiUrl) && normalizeAcgripToken(account.apiToken).length > 0
+  }
   if (site === 'acgnxAsia' || site === 'acgnxGlobal') {
     return account.uid.trim().length > 0 && account.apiToken.trim().length > 0
   }
@@ -145,7 +169,9 @@ export function siteConfigurationError(site: PublishSite, account: SiteAccountCo
     return hasCredentials ? '' : '请先填写用户名和密码'
   }
   if (site === 'acgrip') {
-    if (!account.apiUrl.trim()) return '请先填写 API URL'
+    if (!isValidAcgripApiBase(account.apiUrl)) {
+      return 'ACG.RIP API 地址仅支持官方生产（/api/ncp/publish/v1）或沙盒（/api/ncp/sandbox/v1）地址'
+    }
     return normalizeAcgripToken(account.apiToken) ? '' : '请先填写 API Token'
   }
   if (site === 'acgnxAsia' || site === 'acgnxGlobal') {
@@ -153,4 +179,43 @@ export function siteConfigurationError(site: PublishSite, account: SiteAccountCo
     return account.apiToken.trim() ? '' : '请先填写 API Token'
   }
   return account.cookies.length > 0 ? '' : '请先完成网页登录并保存 Cookie'
+}
+
+/** BT发布管理中，该站点是否具备扫描所需凭据。 */
+export function isSiteManageScanReady(site: BtManageSite, account: SiteAccountConfig): boolean {
+  if (site === 'anibt') return account.apiKey.trim().length > 0 || account.slug.trim().length > 0
+  if (site === 'acgrip') return isValidAcgripApiBase(account.apiUrl) && normalizeAcgripToken(account.apiToken).length > 0
+  if (site === 'nyaa') return account.cookies.length > 0 || account.username.trim().length > 0
+  return account.cookies.length > 0
+}
+
+/** BT发布管理中，该站点是否具备执行删除所需的凭据/权限。 */
+export function siteManageDeleteError(site: BtManageSite, account: SiteAccountConfig): string {
+  if (site === 'anibt') {
+    if (!account.apiKey.trim()) return '请先配置 AniBT API Key'
+    if (account.scopes.length > 0 && !account.scopes.includes('releases:delete')) {
+      return '该组 AniBT API Key 未勾选 releases:delete 权限'
+    }
+    return ''
+  }
+  if (site === 'acgrip') {
+    if (!isValidAcgripApiBase(account.apiUrl)) {
+      return 'ACG.RIP API 地址无效，请使用官方生产或沙盒地址'
+    }
+    return normalizeAcgripToken(account.apiToken) ? '' : '请先在站点账号中填写 ACG.RIP API Token'
+  }
+  if (site === 'nyaa') {
+    return account.cookies.length > 0 ? '' : '请先在站点账号中通过“打开网页登录”登录 Nyaa'
+  }
+  if (site === 'mikan') {
+    return account.cookies.length > 0 ? '' : '请先在站点账号中登录蜜柑计划网页账号'
+  }
+  if (site === 'acgnxAsia' || site === 'acgnxGlobal') {
+    return account.cookies.length > 0 ? '' : '请先在站点账号中通过“打开网页登录”登录末日动漫'
+  }
+  return account.cookies.length > 0 ? '' : '请先在站点账号中登录该站点并保存 Cookie'
+}
+
+export function isBtManageSite(site: string): site is BtManageSite {
+  return (BT_MANAGE_SITES as readonly string[]).includes(site)
 }

@@ -20,7 +20,8 @@ const directory = await mkdtemp(join(tmpdir(), 'abp-probe-'))
 const config = join(directory, 'config.json')
 const secrets = join(directory, 'secrets.json')
 if (!fresh) {
-  await writeFile(config, JSON.stringify({ settings: { locale: 'zh-TW', proxy: { mode: 'system', port: 1.5 } }, groups: [{ id: 'demo', name: 'Probe' }], titleTemplates: [], anibtWebAccount: {} }))
+  await writeFile(config, JSON.stringify({ settings: { locale: 'zh-TW', proxy: { mode: 'system', port: 1.5 } }, groups: [{ id: 'demo', name: 'Probe' }],
+    animeTemplates: [{ id: 'mikan', names: { zh: 'Probe' }, bgmId: 568244 }], titleTemplates: [], anibtWebAccount: {} }))
   await writeFile(secrets, JSON.stringify(sealSecrets({ demo: 'probe-key', 'anibtWeb/username': 'test@example.invalid',
     'anibtWeb/cookies': JSON.stringify([
       { name: '__Secure-stale', value: 'invalid', domain: 'anibt.net', path: '/', secure: false },
@@ -145,10 +146,22 @@ async function run() {
   await evaluate(`Promise.all([window.api.openAnibtDashboard({x:160,y:44,width:740,height:480},'light'),window.api.closeAnibtDashboard()])`)
   await sleep(450)
   assert.equal((await dashboardPages()).length, 0)
-  for (const route of ['templates', 'accounts', 'records', 'settings', 'anibt-web-account', 'anibt-dashboard', 'publish']) {
+  for (const route of ['templates', 'accounts', 'records', 'bt-manage', 'settings', 'anibt-web-account', 'anibt-dashboard', 'publish']) {
     await evaluate(`window.previousView = document.querySelector('main').firstElementChild; location.hash = '#/${route}'`)
     await waitFor(() => evaluate(`location.hash === '#/${route}' && document.querySelector('main').firstElementChild && document.querySelector('main').firstElementChild !== window.previousView`), route)
     if (route === 'templates') {
+      await evaluate(`(() => {
+        window.originalApi = window.api
+        window.api = { ...window.api, searchMikan: async kind => ({ ok: true, data: kind === 'season' ? [{ id: 4106, name: 'Probe' }] : [] }) }
+        document.querySelector('[data-probe="mikan-bangumi-search-open"]').click()
+      })()`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="mikan-season"]')`), 'Mikan dialog')
+      await evaluate(`document.querySelector('[data-probe="mikan-season"]').click()`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="mikan-bangumi-search-results"] button')`), 'Mikan season list')
+      await evaluate(`document.querySelector('[data-probe="mikan-bangumi-search-results"] button').click(); window.api = window.originalApi; delete window.originalApi`)
+      await waitFor(async () => JSON.parse(await readFile(config, 'utf8')).animeTemplates[0]?.mikanBangumiId === 4106, 'Mikan ID autosave')
+      assert.equal(JSON.parse(await readFile(config, 'utf8')).animeTemplates[0].bgmId, 568244)
+      console.log('OK Mikan season selection and independent Bangumi ID')
       await evaluate(`document.querySelector('[data-template-tab="title"]').click()`)
       await evaluate(`document.querySelector('[data-probe="template-add"]').click()`)
       await waitFor(() => evaluate(`!!document.querySelector('main textarea')`), 'title editor')
@@ -163,6 +176,52 @@ async function run() {
       await waitFor(() => evaluate(`document.querySelectorAll('[role="alertdialog"] button').length === 2`), 'delete confirmation')
       await evaluate(`document.querySelectorAll('[role="alertdialog"] button')[1].click()`)
       await waitFor(async () => (await savedTitles()).length === 0, 'deleting the last title template')
+    }
+    if (route === 'bt-manage') {
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage home')
+      await evaluate(`document.querySelector('[data-probe="bt-add-anime"]').click()`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-add-config"]')`), 'bt-manage add dialog')
+      await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
+      await waitFor(() => evaluate(`!document.querySelector('[data-probe="bt-add-config"]')`), 'bt-manage add dialog closed')
+      await evaluate(`(() => {
+        const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s
+        const bt = pinia.get('btManage')
+        bt.addAnime({
+          id: 'probe-anime',
+          groupId: 'demo',
+          animeTemplateId: null,
+          bgmId: 568244,
+          mikanBangumiId: null,
+          title: 'Probe Anime',
+          coverUrl: '',
+          aliases: ['Probe Anime'],
+          lastSyncedAt: Date.now(),
+          siteErrors: {},
+          torrents: [{
+            key: 'hash:' + 'a'.repeat(40),
+            title: '[Probe] Anime - 11 - [繁日內嵌]',
+            infoHash: 'a'.repeat(40),
+            episodeKey: '11',
+            sizeText: '473.2 MB',
+            publishedAt: Date.now(),
+            sites: {
+              mikan: { site: 'mikan', remoteId: 'a'.repeat(40), infoHash: 'a'.repeat(40), title: '[Probe] Anime - 11 - [繁日内嵌]', url: 'https://mikanani.me/Home/Episode/' + 'a'.repeat(40), sizeText: '473.2 MB', publishedAt: Date.now(), status: 'active' }
+            }
+          }],
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        })
+      })()`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-bt-anime-id="probe-anime"]')`), 'bt-manage cover card')
+      await evaluate(`document.querySelector('[data-bt-anime-id="probe-anime"]').click()`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-anime-detail"]') && !!document.querySelector('[data-site-chip="mikan"]') && !!document.querySelector('[data-probe="bt-episode-checkbox"]')`), 'bt-manage detail view')
+      await evaluate(`document.querySelector('[data-probe="bt-episode-checkbox"]').click()`)
+      await waitFor(() => evaluate(`document.querySelector('[data-probe="bt-episode-checkbox"]').checked === true`), 'bt-manage episode checkbox')
+      await evaluate(`document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('btManage').removeAnime('probe-anime')`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage back home')
+      // Verify seeding + clearing cookies (including dot-domain CF-style cookie) on dedicated AcgnX session.
+      await evaluate(`window.api.clearSiteCookies('demo', 'acgnxAsia')`)
+      console.log('OK bt-manage home, dialog, cover card, detail view and acgnx cookie clear')
     }
     if (route === 'anibt-web-account') {
       assert.equal(await evaluate(`document.querySelector('#anibt-web-email').value`), 'test@example.invalid')

@@ -7,6 +7,7 @@ import {
   LayoutTemplate,
   Users,
   History,
+  FolderKanban,
   Settings,
   LayoutDashboard,
   UserRound,
@@ -49,6 +50,7 @@ const NAV_ITEMS = [
   { name: 'templates', icon: LayoutTemplate, labelKey: 'nav.templates' },
   { name: 'accounts', icon: Users, labelKey: 'nav.accounts' },
   { name: 'records', icon: History, labelKey: 'nav.records' },
+  { name: 'bt-manage', icon: FolderKanban, labelKey: 'nav.btManage' },
   { name: 'settings', icon: Settings, labelKey: 'nav.settings' }
 ] as const
 

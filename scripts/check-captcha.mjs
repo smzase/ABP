@@ -1,17 +1,7 @@
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import { defaultSiteAccount } from '../src/shared/sites.ts'
 
-export async function checkCaptcha() {
-  const aliases = registerHooks({
-    resolve(specifier, context, next) {
-      if (specifier.startsWith('@shared/')) {
-        return next(new URL(specifier.replace('@shared/', '../src/shared/'), import.meta.url).href, context)
-      }
-      return next(specifier, context)
-    }
-  })
-  const services = await import('../src/renderer/src/lib/services.ts').finally(() => aliases.deregister())
+export async function checkCaptcha(services) {
   const sessions = new Map()
   const cookie = value => ({ name: 'session', value, domain: 'www.dmhy.org', path: '/', secure: true, httpOnly: true })
   const account = { ...defaultSiteAccount('dmhy'), username: 'demo', password: 'fixture', userAgent: 'fixture', cookies: [cookie('saved')] }

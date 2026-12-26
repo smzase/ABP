@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -55,19 +56,31 @@ func (account Account) basic() string {
 }
 
 type browserJar struct {
-	session *mygo.Session
-	domain  string
+	session   *mygo.Session
+	domain    string
+	dedicated bool
 }
 
 func accountJar(group, site string) (*browserJar, error) {
 	if site == "anibt" {
-		return &browserJar{mygo.NewSession("abp-anibt-web"), "anibt.net"}, nil
+		return &browserJar{mygo.NewSession("abp-anibt-web"), "anibt.net", true}, nil
 	}
-	domain := map[string]string{"dmhy": "dmhy.org", "bangumiMoe": "bangumi.moe"}[site]
-	if domain == "" {
+	switch site {
+	case "dmhy":
+		return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group)))), "dmhy.org", false}, nil
+	case "bangumiMoe":
+		return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group)))), "bangumi.moe", false}, nil
+	case "mikan":
+		return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group+":mikan")))), "mikanani.me", true}, nil
+	case "nyaa":
+		return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group+":nyaa")))), "nyaa.si", true}, nil
+	case "acgnxAsia":
+		return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group+":acgnxAsia")))), "acgnx.se", true}, nil
+	case "acgnxGlobal":
+		return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group+":acgnxGlobal")))), "acgnx.se", true}, nil
+	default:
 		return nil, errors.New("该站点不使用 Cookie 登录")
 	}
-	return &browserJar{mygo.NewSession(fmt.Sprintf("abp-account-%x", sha256.Sum256([]byte(group)))), domain}, nil
 }
 
 func belongs(host, domain string) bool {
@@ -147,12 +160,36 @@ func (jar *browserJar) list() ([]Cookie, error) {
 	return out, nil
 }
 
+func (jar *browserJar) clearCookies() error {
+	if err := jar.session.ClearData(mygo.SiteDataCookies); err == nil {
+		return nil
+	}
+	return jar.session.Cookies.Clear()
+}
+
+func (jar *browserJar) setCookies(list []mygo.Cookie) error {
+	for _, cookie := range list {
+		if err := jar.session.Cookies.Set(cookie); err != nil &&
+			!strings.HasPrefix(err.Error(), "mygo: cookies: invalid ") &&
+			!strings.Contains(err.Error(), "the engine did not keep the cookie") {
+			return err
+		}
+	}
+	return nil
+}
+
 func (jar *browserJar) seed(values []Cookie) error {
+	// 独立站点会话清空时直接走引擎整库清理，避免 WebView2 的 DeleteCookiesWithDomainAndPath
+	// 无法删除 Cloudflare 分区（CHIPS）Cookie 导致 "the cookie is still there"。
+	if jar.dedicated && len(values) == 0 {
+		return jar.clearCookies()
+	}
 	current, err := jar.session.Cookies.List(mygo.CookieFilter{Domain: jar.domain})
 	if err != nil {
 		return err
 	}
 	type identity struct{ name, host, path string }
+	allDesired := map[identity]mygo.Cookie{}
 	desired := map[identity]mygo.Cookie{}
 	for _, item := range values {
 		if item.Name == "" || !belongs(item.Domain, jar.domain) {
@@ -176,7 +213,9 @@ func (jar *browserJar) seed(values []Cookie) error {
 		default:
 			cookie.SameSite = mygo.CookieSameSiteLax
 		}
-		desired[identity{item.Name, item.Domain, cookie.Path}] = cookie
+		key := identity{item.Name, item.Domain, cookie.Path}
+		allDesired[key] = cookie
+		desired[key] = cookie
 	}
 	var obsolete []mygo.Cookie
 	for _, old := range current {
@@ -187,17 +226,44 @@ func (jar *browserJar) seed(values []Cookie) error {
 			delete(desired, key)
 		}
 	}
+	toSet := make([]mygo.Cookie, 0, len(desired))
 	for _, cookie := range desired {
-		if err := jar.session.Cookies.Set(cookie); err != nil && !strings.HasPrefix(err.Error(), "mygo: cookies: invalid ") {
-			return err
-		}
+		toSet = append(toSet, cookie)
 	}
+	if err := jar.setCookies(toSet); err != nil {
+		return err
+	}
+	var stuck bool
 	for _, old := range obsolete {
 		if err := jar.session.Cookies.Delete(old); err != nil {
+			if strings.Contains(err.Error(), "the cookie is still there") {
+				stuck = true
+				break
+			}
 			return err
 		}
 	}
-	return nil
+	if !stuck {
+		return nil
+	}
+	// WebView2 对分区 Cookie 单条删除可能失败，回退为整库清理并回写需要保留的 Cookie。
+	var preserved []mygo.Cookie
+	if !jar.dedicated {
+		if all, listErr := jar.session.Cookies.List(mygo.CookieFilter{}); listErr == nil {
+			for _, existing := range all {
+				if !belongs(existing.Domain, jar.domain) {
+					preserved = append(preserved, existing)
+				}
+			}
+		}
+	}
+	if err := jar.clearCookies(); err != nil {
+		return err
+	}
+	for _, cookie := range allDesired {
+		preserved = append(preserved, cookie)
+	}
+	return jar.setCookies(preserved)
 }
 
 func (network *Network) Seed(ctx context.Context, group, site string, values []Cookie) error {
@@ -312,6 +378,28 @@ func (network *Network) SessionRequest(ctx context.Context, group, site, action 
 		err = call.postJSON(Document{"username": strings.TrimSpace(account.Username), "password": fmt.Sprintf("%x", md5.Sum([]byte(account.Password)))})
 	case "bangumiMoe/check":
 		call.address = sites[site] + "/api/team/myteam"
+	case "mikan/loginPage":
+		call.address = sites["mikan"] + "/Account/Login"
+	case "mikan/login":
+		call.address = sites["mikan"] + "/Account/Login"
+		call.method = "POST"
+		call.noRedirect = true
+		call.headers["Content-Type"] = "application/x-www-form-urlencoded"
+		call.headers["Origin"] = sites["mikan"]
+		call.headers["Referer"] = sites["mikan"] + "/Account/Login"
+		form := url.Values{
+			"UserName":                   {strings.TrimSpace(account.Username)},
+			"Password":                   {account.Password},
+			"RememberMe":                 {"true"},
+			"__RequestVerificationToken": {strings.TrimSpace(value)},
+		}
+		call.body = []byte(form.Encode())
+	case "mikan/check":
+		call.address = sites["mikan"] + "/Home/ManagePublish"
+		call.noRedirect = true
+	case "nyaa/webCheck":
+		call.address = sites["nyaa"] + "/profile"
+		call.noRedirect = true
 	default:
 		return Reply{}, errors.New("未知的登录操作")
 	}
@@ -321,25 +409,110 @@ func (network *Network) SessionRequest(ctx context.Context, group, site, action 
 	return network.send(ctx, call)
 }
 
-func (network *Network) ManualLogin(ctx context.Context, group, site string) (string, error) {
-	if network.offline {
-		return "", errors.New("offline test")
+type ManualLoginResult struct {
+	UserAgent string `json:"userAgent"`
+	Verified  bool   `json:"verified"`
+}
+
+func manualLoginPrefillScript(site, username, password string) string {
+	trimmedUser := strings.TrimSpace(username)
+	if site == "acgnxAsia" || site == "acgnxGlobal" {
+		trimmedUser = strings.ToLower(trimmedUser)
 	}
-	address := map[string]string{"dmhy": "https://www.dmhy.org/user", "bangumiMoe": "https://bangumi.moe"}[site]
+	userJSON, _ := json.Marshal(trimmedUser)
+	passJSON, _ := json.Marshal(password)
+	return `(() => {
+		const user = ` + string(userJSON) + `;
+		const pass = ` + string(passJSON) + `;
+		if (!user && !pass) return false;
+		const pwd = document.querySelector('form input[type="password"]');
+		const form = pwd ? pwd.closest('form') : null;
+		if (!pwd || !form) return false;
+		if (form.dataset.abpPrefilled === '1') return true;
+		const setVal = (el, val) => {
+			if (!el || !val || el.value) return;
+			const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+			if (desc && desc.set) desc.set.call(el, val);
+			else el.value = val;
+			el.dispatchEvent(new Event('input', { bubbles: true }));
+			el.dispatchEvent(new Event('change', { bubbles: true }));
+		};
+		const candidates = Array.from(form.querySelectorAll('input')).filter(el => {
+			const t = (el.type || 'text').toLowerCase();
+			return (t === 'text' || t === 'email') && !el.disabled && !el.readOnly && el.offsetParent !== null;
+		});
+		const userInput = form.querySelector('input[name="email" i], input[name="username" i], input[name="UserName" i], input[type="email"]') || candidates[0];
+		setVal(userInput, user);
+		setVal(pwd, pass);
+		const selects = Array.from(form.querySelectorAll('select'));
+		for (const sel of selects) {
+			const permanent = Array.from(sel.options).find(opt => /永久|forever|never/i.test(opt.textContent || ''));
+			if (permanent && sel.value !== permanent.value) {
+				sel.value = permanent.value;
+				sel.dispatchEvent(new Event('change', { bubbles: true }));
+			}
+		}
+		const remember = form.querySelector('input[type="checkbox"][name="RememberMe" i]');
+		if (remember && !remember.checked) remember.checked = true;
+		form.dataset.abpPrefilled = '1';
+		return true;
+	})()`
+}
+
+func manualLoginDetectScript(site string) string {
+	switch site {
+	case "acgnxAsia", "acgnxGlobal":
+		return `(() => document.readyState === 'complete' && !/[?&]o=login\b/i.test(location.search) && !!document.querySelector('a[href*="act=logout"]'))()`
+	case "nyaa":
+		return `(() => document.readyState === 'complete' && !/^\/login\b/i.test(location.pathname) && !!document.querySelector('a[href="/logout"]'))()`
+	case "mikan":
+		return `(() => document.readyState === 'complete' && !/\/Account\/Login\b/i.test(location.pathname) && !!document.querySelector('form[action="/Account/Logout"], a[href="/Account/Manage"]'))()`
+	case "dmhy":
+		return `(() => document.readyState === 'complete' && !/\/user\/login\b/i.test(location.pathname) && !!document.querySelector('a[href*="/user/logout"]'))()`
+	case "bangumiMoe":
+		return `(() => document.readyState === 'complete' && !!document.querySelector('a[ng-click*="signout"]'))()`
+	default:
+		return `(() => false)()`
+	}
+}
+
+func (network *Network) ManualLogin(ctx context.Context, group, site, username, password string) (ManualLoginResult, error) {
+	if network.offline {
+		return ManualLoginResult{}, errors.New("offline test")
+	}
+	address := map[string]string{
+		"dmhy":        "https://www.dmhy.org/user",
+		"bangumiMoe":  "https://bangumi.moe",
+		"mikan":       "https://mikanani.me/Account/Login",
+		"nyaa":        "https://nyaa.si/login",
+		"acgnxAsia":   "https://share.acgnx.se/user.php?o=login",
+		"acgnxGlobal": "https://www.acgnx.se/user.php?o=login",
+	}[site]
 	if address == "" {
-		return "", errors.New("该站点不支持网页登录")
+		return ManualLoginResult{}, errors.New("该站点不支持网页登录")
 	}
 	jar, err := accountJar(group, site)
 	if err != nil {
-		return "", err
+		return ManualLoginResult{}, err
 	}
-	done := make(chan string, 1)
+	closed := make(chan struct{})
+	var win *mygo.Window
+	var page *mygo.Page
+	var agent string
+	var verified bool
 	mygo.RunOnMain(func() {
-		win := mygo.NewWindow(mygo.WindowOptions{Title: "AniBT Publish", Parent: mygo.CallerWindow(ctx), Modal: true, Width: 980, Height: 760, MinWidth: 720, MinHeight: 560, URL: address, Page: mygo.PageOptions{Session: jar.session, Untrusted: true}})
-		page := win.Page()
+		win = mygo.NewWindow(mygo.WindowOptions{Title: "AniBT Publish", Parent: mygo.CallerWindow(ctx), Modal: true, Width: 980, Height: 760, MinWidth: 720, MinHeight: 560, URL: address, Page: mygo.PageOptions{Session: jar.session, Untrusted: true}})
+		page = win.Page()
 		allowed := func(raw string) bool {
 			target, err := url.Parse(raw)
-			return err == nil && target.Scheme == "https" && belongs(target.Hostname(), jar.domain)
+			if err != nil || target.Scheme != "https" {
+				return false
+			}
+			host := target.Hostname()
+			if belongs(host, jar.domain) || belongs(host, "challenges.cloudflare.com") {
+				return true
+			}
+			return site == "mikan" && belongs(host, "mikanime.tv")
 		}
 		page.OnWillNavigate(func(event *mygo.NavigateEvent) {
 			if !allowed(event.URL) {
@@ -352,14 +525,58 @@ func (network *Network) ManualLogin(ctx context.Context, group, site string) (st
 			}
 			return nil
 		})
-		var agent string
-		win.OnClose(func(*mygo.CloseEvent) { agent = page.UserAgent() })
-		win.OnClosed(func() { done <- agent })
+		win.OnClose(func(*mygo.CloseEvent) { agent = strings.TrimSpace(page.UserAgent()) })
+		win.OnClosed(func() { close(closed) })
 	})
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case agent := <-done:
-		return agent, nil
+	if win == nil || page == nil {
+		return ManualLoginResult{}, errors.New("无法打开网页登录窗口")
+	}
+
+	prefill := manualLoginPrefillScript(site, username, password)
+	detect := manualLoginDetectScript(site)
+	hasCreds := strings.TrimSpace(username) != "" || password != ""
+
+	ticker := time.NewTicker(400 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			win.Close()
+			return ManualLoginResult{}, ctx.Err()
+		case <-closed:
+			return ManualLoginResult{UserAgent: agent, Verified: verified}, nil
+		case <-ticker.C:
+			var currentURL string
+			mygo.RunOnMain(func() {
+				if page != nil {
+					currentURL = page.URL()
+				}
+			})
+			parsed, parseErr := url.Parse(currentURL)
+			if parseErr != nil || parsed.Scheme != "https" || !belongs(parsed.Hostname(), jar.domain) {
+				continue
+			}
+			if hasCreds {
+				evalCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				_, _ = page.EvalContext(evalCtx, prefill)
+				cancel()
+			}
+			detectCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			raw, evalErr := page.EvalContext(detectCtx, detect)
+			cancel()
+			if evalErr == nil {
+				if ok, isBool := raw.(bool); isBool && ok {
+					verified = true
+					// 稍等片刻确保 WebView2 将 Set-Cookie 写入会话存储后再关闭窗口
+					time.Sleep(500 * time.Millisecond)
+					mygo.RunOnMain(func() {
+						if page != nil {
+							agent = strings.TrimSpace(page.UserAgent())
+						}
+					})
+					win.Close()
+				}
+			}
+		}
 	}
 }

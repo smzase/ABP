@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -16,7 +17,7 @@ func TestSiteRequests(test *testing.T) {
 	file := Torrent{Name: "样本.torrent", Bytes: []byte{0, 1, 254, 255}}
 	account := Account{Username: "demo", Password: "sample", Key: "fixture", Token: "test", UID: "76", Team: true, SubtitleGroup: new(42), PublishGroup: new(35)}
 	data := Upload{Title: "测试", Description: `<img src="https://example.invalid/test">`, Address: "https://www.dmhy.org/topics/add", Team: "0", MikanID: new(12), IDType: "bgm", ID: "5", Preview: true, Nyaa: true, Languages: []string{"CHS", "CHT"}}
-	fields := map[string]string{"anibt": "torrent", "nyaa": "torrent", "dmhy": "bt_file", "bangumiMoe": "file", "acgnxAsia": "bt_file", "acgnxGlobal": "bt_file", "acgrip": "post[torrent]"}
+	fields := map[string]string{"anibt": "torrent", "nyaa": "torrent", "dmhy": "bt_file", "bangumiMoe": "file", "acgnxAsia": "bt_file", "acgnxGlobal": "bt_file"}
 	for site := range sites {
 		test.Run(site, func(test *testing.T) {
 			call, err := uploadRequest(site, account, data, file)
@@ -27,8 +28,25 @@ func TestSiteRequests(test *testing.T) {
 			if site == "mikan" {
 				var body Document
 				mustSucceed(test, json.Unmarshal(call.body, &body))
-				if call.headers["Authorization"] != "MikanHash test" || body["torrentBase64"] != base64.StdEncoding.EncodeToString(file.Bytes) || body["bangumiId"] != 12.0 || body["subtitleGroupId"] != 42.0 || body["publishGroupId"] != 35.0 || len(body) != 6 {
+				if call.address != "https://api.mikanani.me/api/episode" || call.headers["Authorization"] != "MikanHash test" || body["torrentBase64"] != base64.StdEncoding.EncodeToString(file.Bytes) || body["bangumiId"] != 12.0 || body["subtitleGroupId"] != 42.0 || body["publishGroupId"] != 35.0 || len(body) != 6 {
 					test.Fatal("incorrect Mikan request")
+				}
+				return
+			}
+			if site == "acgrip" {
+				var body Document
+				mustSucceed(test, json.Unmarshal(call.body, &body))
+				if call.address != acgripPublishV1+"/posts" || call.headers["Authorization"] != "Bearer test" || body["title"] != data.Title || body["category_id"] != 1.0 || body["content"] != data.Description || body["content_format"] != "markdown" || body["torrent"] != base64.StdEncoding.EncodeToString(file.Bytes) || body["team_id"] != 35.0 {
+					test.Fatalf("incorrect ACG.RIP v1 request: addr=%s auth=%s body=%+v", call.address, call.headers["Authorization"], body)
+				}
+				// 个人发布不发送 team_id；兼容旧版 apiUrl 和 tpx:// 前缀
+				personalAcc := Account{Token: "tpx://acg.rip/7233-abc", APIURL: "https://acg.rip/api/post", Team: false, PublishGroup: new(35)}
+				personalCall, err := uploadRequest("acgrip", personalAcc, Upload{Title: "P", Description: "md"}, file)
+				mustSucceed(test, err)
+				var personalBody Document
+				mustSucceed(test, json.Unmarshal(personalCall.body, &personalBody))
+				if personalCall.address != acgripPublishV1+"/posts" || personalCall.headers["Authorization"] != "Bearer 7233-abc" || personalBody["team_id"] != nil {
+					test.Fatalf("incorrect ACG.RIP personal request: addr=%s auth=%s body=%+v", personalCall.address, personalCall.headers["Authorization"], personalBody)
 				}
 				return
 			}
@@ -68,12 +86,62 @@ func TestSiteRequests(test *testing.T) {
 				if form.Get("uid") != account.UID || form.Get("api_token") != account.Token || form.Get("sort_id") != map[string]string{"acgnxAsia": "1", "acgnxGlobal": "4"}[site] {
 					test.Fatal("incorrect AcgnX fields")
 				}
-			case "acgrip":
-				if call.headers["X-API-TOKEN"] != account.Token || form.Get("post[post_as_team]") != "1" {
-					test.Fatal("incorrect ACG.RIP fields")
-				}
 			}
 		})
+	}
+}
+
+type testTransport func(*http.Request) (*http.Response, error)
+
+func (send testTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return send(req)
+}
+
+func TestMikanPublicQueries(test *testing.T) {
+	var requests []string
+	network := Network{transport: testTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" {
+			test.Fatal("unexpected method or credentials on public lookup")
+		}
+		requests = append(requests, req.URL.String())
+		status := http.StatusOK
+		if req.URL.Path == "/api/v1/bangumi/999" {
+			status = http.StatusNotFound
+		} else if req.URL.Host == "mikanani.me" && req.URL.Path == "/api/v1/search" {
+			status = http.StatusBadGateway
+		}
+		return &http.Response{Request: req, StatusCode: status, Body: http.NoBody}, nil
+	})}
+	keyword := "药屋 + &/第三季#"
+	for _, input := range []struct {
+		action, value string
+		page          int
+	}{
+		{"mikanSeason", "", 1}, {"mikanDetail", "4106", 0}, {"mikanDetail", "999", 0},
+		{"mikanSearch", keyword, 2}, {"publishGroup", "Nix-Raws", 0},
+	} {
+		_, err := network.Query(test.Context(), input.action, input.value, "unused", input.page)
+		mustSucceed(test, err)
+	}
+	for _, bad := range []string{"0", "-1", "../search", "1?q=2"} {
+		if _, err := network.Query(test.Context(), "mikanDetail", bad, "", 0); err == nil {
+			test.Fatal("accepted invalid Mikan ID")
+		}
+	}
+	for _, bad := range []struct {
+		query string
+		page  int
+	}{{"  ", 1}, {keyword, 0}} {
+		if _, err := network.Query(test.Context(), "mikanSearch", bad.query, "", bad.page); err == nil {
+			test.Fatal("accepted invalid Mikan query")
+		}
+	}
+	search := "/api/v1/search?page=2&pageSize=100&q=" + url.QueryEscape(keyword)
+	if !slices.Equal(requests, []string{
+		"https://mikanani.me/api/v1/bangumi", "https://mikanani.me/api/v1/bangumi/4106", "https://mikanani.me/api/v1/bangumi/999",
+		"https://mikanani.me" + search, "https://mikanime.tv" + search, "https://api.mikanani.me/api/publishGroup/search/Nix-Raws",
+	}) {
+		test.Fatal(strings.Join(requests, "\n"))
 	}
 }
 

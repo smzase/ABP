@@ -77,15 +77,15 @@ void props
       v-for="(tag, i) in model"
       :key="tag"
       draggable="true"
-      class="inline-flex cursor-grab items-center gap-1 rounded-md bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary transition-opacity"
+      class="inline-flex max-w-full min-w-0 cursor-grab items-center gap-1 rounded-md bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary transition-opacity"
       :class="{ 'opacity-40': dragIndex === i, 'ring-1 ring-primary': overIndex === i && dragIndex !== i }"
       @dragstart="onDragStart(i)"
       @dragover="onDragOver($event, i)"
       @drop="onDrop($event, i)"
       @dragend="onDragEnd"
     >
-      {{ tag }}
-      <button type="button" class="cursor-pointer rounded-sm hover:bg-primary/20" @click="removeTag(i)">
+      <span class="min-w-0 break-words [overflow-wrap:anywhere]">{{ tag }}</span>
+      <button type="button" class="shrink-0 cursor-pointer rounded-sm hover:bg-primary/20" @click="removeTag(i)">
         <X class="h-3 w-3" />
       </button>
     </span>

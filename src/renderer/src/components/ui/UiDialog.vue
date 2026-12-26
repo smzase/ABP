@@ -25,7 +25,7 @@ const open = defineModel<boolean>('open', { default: false })
       <DialogContent
         :class="
           cn(
-            'fixed left-1/2 top-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 border bg-popover p-6 shadow-lg rounded-lg max-h-[85vh] overflow-y-auto outline-none',
+            'fixed left-1/2 top-1/2 z-50 grid grid-cols-[minmax(0,1fr)] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 border bg-popover p-6 shadow-lg rounded-lg max-h-[85vh] overflow-y-auto overflow-x-hidden outline-none',
             'data-[state=open]:animate-pop-in data-[state=closed]:animate-pop-out',
             $props.class
           )

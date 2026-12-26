@@ -38,6 +38,17 @@ export const PUBLISH_SITES = [
   'acgrip'
 ] as const
 export type PublishSite = (typeof PUBLISH_SITES)[number]
+export const BT_MANAGE_SITES = [
+  'anibt',
+  'mikan',
+  'nyaa',
+  'dmhy',
+  'acgnxAsia',
+  'acgnxGlobal',
+  'bangumiMoe',
+  'acgrip'
+] as const
+export type BtManageSite = (typeof BT_MANAGE_SITES)[number]
 export type DescriptionFormat = 'markdown' | 'html' | 'bbcode'
 
 // ---------- 设置 ----------
@@ -81,6 +92,8 @@ export interface Settings {
   sidebarCollapsed: boolean
   /** 主发布始终是 AniBT；local 是用户显式切换的备用本地直发。 */
   publishMode: PublishMode
+  /** BT发布管理自动刷新间隔（分钟）；0 表示关闭定时刷新，默认 60。 */
+  btManageAutoRefreshMinutes: number
 }
 
 // ---------- 站点账号（组） ----------
@@ -235,6 +248,75 @@ export interface PublishRecord {
   siteResults: SitePublishResult[]
 }
 
+// ---------- BT 发布管理（跨站扫描与删除） ----------
+
+export interface BtSiteRelease {
+  site: BtManageSite
+  /** 站点侧唯一标识（AniBT=releaseId, Mikan=infoHash, Nyaa/DMHY/AcgnX=id, BangumiMoe=_id） */
+  remoteId: string
+  /** 40 位小写十六进制 infoHash（如有） */
+  infoHash: string
+  title: string
+  url: string
+  sizeText: string
+  publishedAt: number | null
+  scope?: 'team' | 'personal'
+  origin?: string
+  status: 'active' | 'deleted'
+  deletedAt?: number | null
+  lastError?: string
+}
+
+export interface BtTorrentItem {
+  /** 稳定归并键：优先 hash:<infoHash>，否则 title:<foldedCompactTitle> */
+  key: string
+  /** 展示标题（优先保留非蜜柑站点的原始繁简标题） */
+  title: string
+  infoHash: string
+  episodeKey: string
+  sizeText: string
+  publishedAt: number | null
+  sites: Partial<Record<BtManageSite, BtSiteRelease>>
+}
+
+export interface BtManagedAnime {
+  id: string
+  groupId: string
+  animeTemplateId: string | null
+  bgmId: number | null
+  mikanBangumiId: number | null
+  title: string
+  coverUrl: string
+  aliases: string[]
+  lastSyncedAt: number | null
+  siteErrors: Partial<Record<BtManageSite, string>>
+  torrents: BtTorrentItem[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface BtSiteScanOutcome {
+  site: BtManageSite
+  ok: boolean
+  skipped?: boolean
+  releases: BtSiteRelease[]
+  error?: string
+  needsLogin?: boolean
+  needsVerification?: boolean
+}
+
+export interface BtScanSummary {
+  outcomes: BtSiteScanOutcome[]
+  torrents: BtTorrentItem[]
+  siteErrors: Partial<Record<BtManageSite, string>>
+}
+
+export interface BtDeleteSiteOutcome {
+  site: BtManageSite
+  ok: boolean
+  error?: string
+}
+
 // ---------- 应用数据文档（落盘 config.json） ----------
 
 export interface AppData {
@@ -248,6 +330,7 @@ export interface AppData {
   defaultDescTemplateId: string | null
   animeTemplates: AnimeTemplate[]
   records: PublishRecord[]
+  btManagedAnimes: BtManagedAnime[]
 }
 
 // ---------- 种子解析 ----------
@@ -313,6 +396,8 @@ export interface BgmAnimeDetails {
   nameCn: string
   romaji: string
   en: string
+  image?: string
+  aliases?: string[]
 }
 
 export interface PublishPayload {
@@ -381,7 +466,7 @@ export interface LocalPublishResult {
 }
 
 export interface MikanSearchItem {
-  /** Mikan 自有番剧 ID。 */
+  /** 蜜柑的番剧、字幕组或发布组 ID，不是单集 ID。 */
   id: number
   name: string
   secondaryName?: string
@@ -390,6 +475,10 @@ export interface MikanSearchItem {
 }
 
 export type MikanSearchKind = 'bangumi' | 'subtitleGroup' | 'publishGroup'
+
+export interface MikanSearchResult extends ApiResult<MikanSearchItem[]> {
+  hasMore?: boolean
+}
 
 export interface SiteCheckResult {
   ok: boolean
@@ -492,7 +581,8 @@ export interface IpcChannels {
   'site:dmhyCaptcha': (groupId: string, account: SiteAccountConfig) => Promise<SiteCaptchaResult>
   'site:clearCookies': (groupId: string, site: PublishSite) => Promise<void>
   'site:check': (site: PublishSite, account: SiteAccountConfig, groupId: string) => Promise<SiteCheckResult>
-  'mikan:search': (kind: MikanSearchKind, query: string) => Promise<ApiResult<MikanSearchItem[]>>
+  'mikan:search': (kind: MikanSearchKind | 'season', query: string, page?: number) => Promise<MikanSearchResult>
+  'mikan:match': (bgmId: number, names: string[]) => Promise<number | null>
   'proxy:apply': (proxy: ProxySettings) => Promise<void>
   'proxy:testSite': (site: PublishSite) => Promise<SiteConnectionResult>
   'zhconvert:traditional': (text: string) => Promise<ApiResult<string>>

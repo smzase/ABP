@@ -64,7 +64,7 @@ func TestElectronRoundTrip(test *testing.T) {
 	mustSucceed(test, err)
 	var values map[string]string
 	mustSucceed(test, json.Unmarshal(nodeCipher(test, "openSecrets", raw), &values))
-	if values["flat/anibt/apiKey"] != "v1key" || values["sub/mikan/apiToken"] != "mikanToken" || values["anibtWeb/username"] != "legacy@email" || values["sub/nyaa/cookies"] != "" {
+	if values["flat/anibt/apiKey"] != "v1key" || values["sub/mikan/apiToken"] != "mikanToken" || values["anibtWeb/username"] != "legacy@email" || values["sub/nyaa/cookies"] == "" {
 		test.Fatal("Electron could not recover site credentials")
 	}
 }

@@ -128,6 +128,26 @@ func (desk *Desktop) open() {
 		}
 	})
 	app.Page().SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions { external(req.URL); return nil })
+	app.Page().OnContextMenu(func(event *mygo.ContextMenuEvent) {
+		if !event.Editable && strings.TrimSpace(event.SelectionText) == "" {
+			event.PreventDefault()
+			return
+		}
+		if event.Menu != nil {
+			event.Menu.Remove(
+				mygo.ContextMenuBack,
+				mygo.ContextMenuForward,
+				mygo.ContextMenuReload,
+				mygo.ContextMenuStop,
+				mygo.ContextMenuPrint,
+				mygo.ContextMenuShare,
+				mygo.ContextMenuSearchWeb,
+				mygo.ContextMenuInspect,
+				"saveAs",
+				"moreTools",
+			)
+		}
+	})
 	app.Page().OnDidFinishLoad(func() {
 		if !win.IsVisible() {
 			win.Show()

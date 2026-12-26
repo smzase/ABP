@@ -1,21 +1,22 @@
 import { Desktop, Network, Publisher, Torrents, type Account, type Reply, type Torrent, type Upload } from '../mygo.ts'
-import type { ApiResult, BgmAnimeDetails, BgmSearchItem, DeleteResult, GroupAccount, GroupMeResult, LocalPublishPayload, LocalPublishResult, MikanSearchItem, MikanSearchKind, PublishPayload, PublishResult, PublishSite, SiteAccountConfig, SiteCaptchaResult, SiteCheckResult, SiteLoginResult, SitePublishResult, StoredSiteCookie, TorrentMeta, WhoamiResult } from '@shared/types.ts'
+import type { ApiResult, BgmAnimeDetails, BgmSearchItem, DeleteResult, GroupAccount, GroupMeResult, LocalPublishPayload, LocalPublishResult, MikanSearchItem, MikanSearchKind, MikanSearchResult, PublishPayload, PublishResult, PublishSite, SiteAccountConfig, SiteCaptchaResult, SiteCheckResult, SiteLoginResult, SitePublishResult, StoredSiteCookie, TorrentMeta, WhoamiResult } from '@shared/types.ts'
 import { parseTorrent, normalizeTorrentTrackers } from '@shared/bencode.ts'
 import { parseFileName } from '@shared/parse-name.ts'
 import { parsePublishResponse } from '@shared/publish-response.ts'
 import { publishSitesSerially } from '@shared/local-publish.ts'
-import { evaluateDmhyLoginResponse, normalizeAcgripToken, SITE_URLS, siteConfigurationError, unavailableCredentialCheck } from '@shared/sites.ts'
+import { evaluateDmhyLoginResponse, normalizeAcgripApiBase, normalizeAcgripToken, SITE_URLS, siteConfigurationError, unavailableCredentialCheck } from '@shared/sites.ts'
 import { loadDmhyPublishContext } from '@shared/dmhy-context.ts'
 import { extractDmhyTopicLink } from '@shared/dmhy.ts'
 import { formatDescription } from '@shared/description-format.ts'
-import { mikanEpisodeUrl, parseMikanSearchItems } from '@shared/mikan.ts'
+import { mergeMikanItems, mikanEpisodeUrl, parseMikanBangumi, parseMikanPage, parseMikanSearchItems, selectMikanBangumiMatch } from '@shared/mikan.ts'
+import { parseAcgripMeResponse, parseMikanAntiforgeryToken, parseMikanManageHtml, selectAcgripTeam, type AcgripMeInfo } from '@shared/bt-manage.ts'
 
 const pool = new Map<string, TorrentMeta>()
 export const emptyAccount: Account = { username: '', password: '', userAgent: '', cookies: [] }
 export const ok = (reply: Reply) => reply.status >= 200 && reply.status < 300
 export const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-function credentials(value: SiteAccountConfig): Account {
+export function credentials(value: SiteAccountConfig): Account {
   return { username: value.username, password: value.password, cookies: value.cookies, userAgent: value.userAgent,
     uid: value.uid, apiKey: value.apiKey, apiToken: value.apiToken, apiUrl: value.apiUrl, anonymous: value.anonymous,
     publishAsTeam: value.publishAsTeam, subtitleGroupId: value.subtitleGroupId ?? undefined, publishGroupId: value.publishGroupId ?? undefined }
@@ -87,8 +88,52 @@ async function query<Result>(action: string, value = '', key = '', limit = 10, t
 export const anibtWhoami = (key: string) => query<WhoamiResult>('whoami', '', key, 0, body => body.result)
 export const anibtGroupMe = (key: string) => query<GroupMeResult>('group', '', key)
 export const anibtBgmSearch = (value: string, limit = 10) => query<BgmSearchItem[]>('search', value, '', limit, body => body.data ?? [])
-export const searchMikan = (kind: MikanSearchKind, value: string): Promise<ApiResult<MikanSearchItem[]>> => value.trim()
-  ? query(kind, value.trim(), '', 0, body => parseMikanSearchItems(kind, body)) : Promise.resolve({ ok: true, data: [] })
+
+function mikanDirectory(kind: MikanSearchKind, keyword: string) {
+  return query(kind, keyword, '', 0, body => {
+    if (!Array.isArray(body)) throw new Error('蜜柑目录响应格式无效')
+    return parseMikanSearchItems(kind, body)
+  })
+}
+
+async function mikanPage(kind: 'season' | 'bangumi' | 'subtitleGroup', keyword: string, page: number): Promise<MikanSearchResult> {
+  const action = kind === 'season' ? 'mikanSeason' : 'mikanSearch'
+  const result = await query(action, keyword, '', page, body => parseMikanPage(kind, body, keyword))
+  if (!result.data) return { ok: false, error: result.error }
+  return { ok: true, data: result.data.items, hasMore: result.data.hasMore }
+}
+
+export async function searchMikan(kind: MikanSearchKind | 'season', value: string, page = 1): Promise<MikanSearchResult> {
+  if (kind === 'season') return mikanPage(kind, '', 1)
+  const keyword = value.trim()
+  if (!keyword) return { ok: true, data: [] }
+  if (kind === 'publishGroup') return mikanDirectory(kind, keyword)
+  if (page > 1) return mikanPage(kind, keyword, page)
+  const [directory, resources] = await Promise.all([mikanDirectory(kind, keyword), mikanPage(kind, keyword, page)])
+  if (!resources.ok) return directory.ok ? directory : resources
+  return { ...resources, data: mergeMikanItems(directory.data ?? [], resources.data ?? []) }
+}
+
+export async function findMikanBangumiId(bgmId: number, names: string[]): Promise<number | null> {
+  const keywords = [...new Set(names.map(name => name.trim()).filter(Boolean))].slice(0, 3)
+  if (!keywords.length) return null
+  const directories = await Promise.all(keywords.map(name => mikanDirectory('bangumi', name)))
+  const catalog = mergeMikanItems(...directories.map(result => result.data ?? []))
+  const known = catalog.find(item => item.bgmId === bgmId)
+  if (known) return known.id
+
+  const pages = await Promise.all(keywords.map(name => mikanPage('bangumi', name, 1)))
+  const candidates = mergeMikanItems(catalog, ...pages.map(result => result.data ?? []))
+    .filter(item => !item.bgmId)
+  const exact = candidates.filter(item => selectMikanBangumiMatch([item], bgmId, names))
+  const details = await Promise.all(mergeMikanItems(exact, candidates).slice(0, 3).map(async item => {
+    const result = await query('mikanDetail', String(item.id), '', 0, parseMikanBangumi)
+    return result.data?.id === item.id ? result.data : null
+  }))
+  const verified = details.filter((item): item is MikanSearchItem => item !== null)
+  return selectMikanBangumiMatch(mergeMikanItems(verified, catalog), bgmId, names)?.id ?? null
+}
+
 export const zhconvertTraditional = (value: string) => query<string>('convert', value, '', 0, body => {
   if (body.code !== 0 || !body.data?.text) throw new Error(body.msg || '繁化姬转换失败')
   return body.data.text
@@ -98,8 +143,8 @@ export function anibtBgmDetails(bgmId: number) {
   return query<BgmAnimeDetails>('details', String(bgmId), '', 0, body => {
     const name = body.name ?? '', nameCn = body.name_cn ?? ''
     const values = body.infobox?.find((item: { key: string }) => ['别名', '別名'].includes(item.key))?.value
-    const latin: string[] = [values].flat().map(item => (typeof item === 'string' ? item : item?.v ?? '').trim())
-      .filter(alias => alias !== name && alias !== nameCn && /[A-Za-z]/.test(alias))
+    const rawAliases: string[] = [values].flat().map(item => (typeof item === 'string' ? item : item?.v ?? '').trim()).filter(Boolean)
+    const latin: string[] = rawAliases.filter(alias => alias !== name && alias !== nameCn && /[A-Za-z]/.test(alias))
     const roman = /\b(no|wa|ga|ni|de|to|mo|yo|tsu|shi|chi|kun|san|chan|sama)\b/i
     const english = /[:'’]|\b(the|of|and|for|beyond|journey|season|story|world)\b/i
     let romaji = latin.find(alias => roman.test(alias)) ?? ''
@@ -107,7 +152,9 @@ export function anibtBgmDetails(bgmId: number) {
     if (!romaji && latin.length === 1 && !english.test(latin[0])) romaji = latin[0]
     if (!en && latin.length > 1) en = latin.find(alias => alias !== romaji) ?? ''
     if (!romaji && latin.length > 1) romaji = latin.find(alias => alias !== en) ?? ''
-    return { bgmId, name, nameCn, romaji, en }
+    const image = body.images?.large || body.images?.common || body.images?.medium || ''
+    const aliases = [...new Set([nameCn, name, romaji, en, ...rawAliases].map(item => item.trim()).filter(Boolean))]
+    return { bgmId, name, nameCn, romaji, en, image, aliases }
   })
 }
 
@@ -149,7 +196,7 @@ async function withDmhySession<Result>(group: string, action: () => Promise<Resu
   }
 }
 
-function withSavedDmhyAccount<Result>(group: string, account: SiteAccountConfig, action: () => Promise<Result>) {
+export function withSavedDmhyAccount<Result>(group: string, account: SiteAccountConfig, action: () => Promise<Result>) {
   return withDmhySession(group, async () => {
     const loginCookies = dmhyCaptchas.has(group) ? await cookies(group, 'dmhy') : null
     try {
@@ -188,9 +235,28 @@ async function teams(group: string, account: SiteAccountConfig): Promise<{ _id: 
   return list
 }
 
+export async function fetchAcgripMe(group: string, account: SiteAccountConfig): Promise<AcgripMeInfo> {
+  const auth: Account = {
+    ...credentials(account),
+    apiToken: normalizeAcgripToken(account.apiToken),
+    apiUrl: normalizeAcgripApiBase(account.apiUrl)
+  }
+  const reply = await Network.manageFetch(group, 'acgrip', auth, '/me')
+  if (reply.status === 401 || reply.status === 403) throw new Error('ACG.RIP API Token 无效')
+  if (!ok(reply)) throw new Error(`ACG.RIP 验证失败：${message(reply)}`)
+  let body: unknown
+  try { body = JSON.parse(reply.text) } catch { throw new Error('ACG.RIP 返回了非预期的响应格式') }
+  const me = parseAcgripMeResponse(body)
+  if (!me) throw new Error('ACG.RIP 返回的用户信息无效')
+  return me
+}
+
 export async function checkSite(site: PublishSite, account: SiteAccountConfig, group: string): Promise<SiteCheckResult> {
+  const hasWebCookies = account.cookies.length > 0
   const missing = siteConfigurationError(site, account)
-  if (missing) return { ok: false, message: missing }
+  if (missing && !(hasWebCookies && (site === 'mikan' || site === 'nyaa' || site === 'acgnxAsia' || site === 'acgnxGlobal'))) {
+    return { ok: false, message: missing }
+  }
   try {
     if (site === 'anibt') {
       const result = await anibtGroupMe(account.apiKey)
@@ -198,9 +264,60 @@ export async function checkSite(site: PublishSite, account: SiteAccountConfig, g
       return { ok: true, message: '检查通过', identityName: result.data.name, slug: result.data.slug, scopes: result.data.scopes }
     }
     if (site === 'nyaa') {
-      const reply = await session(group, site, 'check', account)
-      const valid = [400, 422].includes(reply.status) && /torrent|file|missing/i.test(reply.text) && !/invalid (?:username|password|credentials)|unauthorized/i.test(reply.text)
-      return { ok: valid, message: valid ? '账号认证通过' : message(reply) }
+      const notes: string[] = []
+      let apiOk = true
+      if (account.username.trim() && account.password) {
+        const reply = await session(group, site, 'check', account)
+        apiOk = [400, 422].includes(reply.status) && /torrent|file|missing/i.test(reply.text) && !/invalid (?:username|password|credentials)|unauthorized/i.test(reply.text)
+        notes.push(apiOk ? '上传 API 认证通过' : `上传 API 失败：${message(reply)}`)
+      }
+      let webOk = true
+      if (hasWebCookies) {
+        await Network.seed(group, 'nyaa', account.cookies)
+        const webReply = await session(group, 'nyaa', 'webCheck', account)
+        webOk = webReply.status === 200
+        notes.push(webOk ? '网页管理会话有效' : '网页管理 Cookie 已失效，请重新打开网页登录')
+      }
+      return { ok: apiOk && webOk, message: notes.join('；') || '账号认证通过' }
+    }
+    if (site === 'mikan') {
+      if (!hasWebCookies) return unavailableCredentialCheck(site)
+      await Network.seed(group, 'mikan', account.cookies)
+      const reply = await session(group, 'mikan', 'check', account)
+      const parsed = reply.status === 200 ? parseMikanManageHtml(reply.text) : { loggedIn: false }
+      if (!parsed.loggedIn) return { ok: false, message: '蜜柑网页登录已失效，请重新登录' }
+      return {
+        ok: true,
+        verified: true,
+        message: account.apiToken.trim() ? '网页管理会话有效（API Token 将在发布时验证）' : '蜜柑网页管理会话有效'
+      }
+    }
+    if (site === 'acgnxAsia' || site === 'acgnxGlobal') {
+      if (!hasWebCookies) return unavailableCredentialCheck(site)
+      await Network.seed(group, site, account.cookies)
+      const reply = await Network.acgnxWebList(group, site, ['/user.php?o=myaccount'], true)
+      if (!reply.ok || !reply.loggedIn) return { ok: false, message: reply.error || '末日动漫网页登录已失效，请重新打开网页登录' }
+      return {
+        ok: true,
+        verified: true,
+        message: account.uid.trim() && account.apiToken.trim() ? '网页管理会话有效（上传 API Token 将在发布时验证）' : '末日动漫网页管理会话有效'
+      }
+    }
+    if (site === 'acgrip') {
+      const me = await fetchAcgripMe(group, account)
+      const userLabel = me.displayName || `UID ${me.id}`
+      if (account.publishAsTeam) {
+        const chosen = selectAcgripTeam(me.teams, account.identityName, account.publishGroupId)
+        if (!chosen.ok) return { ok: false, verified: true, message: chosen.error }
+        return {
+          ok: true,
+          verified: true,
+          message: `检查通过：${userLabel}（发布组：${chosen.team.name}）`,
+          identityName: account.identityName || chosen.team.name
+        }
+      }
+      const teamSummary = me.teams.length ? `（已加入发布组：${me.teams.map(t => t.name).join('、')}）` : '（个人账号）'
+      return { ok: true, verified: true, message: `检查通过：${userLabel}${teamSummary}` }
     }
     if (site !== 'dmhy' && site !== 'bangumiMoe') return unavailableCredentialCheck(site)
     if (site === 'dmhy') {
@@ -231,25 +348,60 @@ export function loginSite(group: string, site: PublishSite, account: SiteAccount
   return site === 'dmhy' ? withDmhySession(group, login) : login()
 }
 
+const MANUAL_LOGIN_SITES: readonly PublishSite[] = ['dmhy', 'bangumiMoe', 'mikan', 'nyaa', 'acgnxAsia', 'acgnxGlobal']
+const CREDENTIAL_LOGIN_SITES: readonly PublishSite[] = ['dmhy', 'bangumiMoe', 'mikan']
+
 async function performLogin(group: string, site: PublishSite, account: SiteAccountConfig, code: string, manual: boolean): Promise<SiteLoginResult> {
   let userAgent = account.userAgent || await Desktop.agent()
   let result = { ok: true, message: '登录成功' }
   try {
-    if (site !== 'dmhy' && site !== 'bangumiMoe') throw new Error('该站点不支持网页登录')
+    if (manual && !MANUAL_LOGIN_SITES.includes(site)) throw new Error('该站点不支持网页登录')
+    if (!manual && !CREDENTIAL_LOGIN_SITES.includes(site)) throw new Error('该站点请使用“打开网页登录”完成人机验证登录')
     if (site === 'dmhy' && manual) dmhyCaptchas.delete(group)
     if (manual || site !== 'dmhy') await Network.seed(group, site, account.cookies)
     if (manual) {
-      userAgent = await Network.manualLogin(group, site) || userAgent
-      if (site === 'dmhy' && (await session(group, site, 'check', { ...account, userAgent })).status !== 200) throw new Error('未检测到动漫花园登录状态')
+      const loginRes = await Network.manualLogin(group, site, account.username, account.password)
+      userAgent = loginRes.userAgent || userAgent
+      if (site === 'dmhy' && !loginRes.verified && (await session(group, site, 'check', { ...account, userAgent })).status !== 200) throw new Error('未检测到动漫花园登录状态')
+      if (site === 'mikan' && !loginRes.verified) {
+        const reply = await session(group, 'mikan', 'check', { ...account, userAgent })
+        if (reply.status !== 200 || !parseMikanManageHtml(reply.text).loggedIn) throw new Error('未检测到蜜柑计划登录状态')
+      }
+      if (site === 'nyaa' && !loginRes.verified) {
+        const reply = await session(group, 'nyaa', 'webCheck', { ...account, userAgent })
+        if (reply.status !== 200) throw new Error('未检测到 Nyaa 网页登录状态')
+      }
+      if (site === 'acgnxAsia' || site === 'acgnxGlobal') {
+        const captured = await cookies(group, site)
+        if (!captured.length) throw new Error('未检测到末日动漫登录 Cookie')
+        if (!loginRes.verified) {
+          const verify = await Network.acgnxWebList(group, site, ['/user.php?o=myaccount'], false)
+          if (verify.userAgent) userAgent = verify.userAgent
+          if (!verify.ok || !verify.loggedIn) throw new Error(verify.error || '未检测到末日动漫登录状态')
+        }
+      }
     } else {
       if (!account.username.trim() || !account.password) throw new Error('请先填写账号和密码')
-      if (site === 'dmhy' && (!code.trim() || !dmhyCaptchas.delete(group))) {
-        return { ok: false, message: '请先获取并填写验证码', cookies: account.cookies, userAgent }
+      if (site === 'mikan') {
+        const loginPage = await session(group, 'mikan', 'loginPage', { ...account, userAgent })
+        if (!ok(loginPage)) throw new Error(message(loginPage))
+        const token = parseMikanAntiforgeryToken(loginPage.text)
+        if (!token) throw new Error('无法获取蜜柑登录令牌，请尝试“打开网页登录”')
+        const loginReply = await session(group, 'mikan', 'login', { ...account, userAgent }, token)
+        if (loginReply.status >= 400) throw new Error(message(loginReply))
+        const checkReply = await session(group, 'mikan', 'check', { ...account, userAgent })
+        if (checkReply.status !== 200 || !parseMikanManageHtml(checkReply.text).loggedIn) {
+          throw new Error('蜜柑登录失败，请检查用户名/密码，或使用“打开网页登录”')
+        }
+      } else {
+        if (site === 'dmhy' && (!code.trim() || !dmhyCaptchas.delete(group))) {
+          return { ok: false, message: '请先获取并填写验证码', cookies: account.cookies, userAgent }
+        }
+        const reply = await session(group, site, 'login', { ...account, userAgent }, code)
+        if (site === 'dmhy') result = evaluateDmhyLoginResponse(reply.text)
+        else if (!ok(reply) || JSON.parse(reply.text).success !== true) throw new Error(message(reply))
+        if (!ok(reply)) result.ok = false
       }
-      const reply = await session(group, site, 'login', { ...account, userAgent }, code)
-      if (site === 'dmhy') result = evaluateDmhyLoginResponse(reply.text)
-      else if (!ok(reply) || JSON.parse(reply.text).success !== true) throw new Error(message(reply))
-      if (!ok(reply)) result.ok = false
     }
     if (site === 'bangumiMoe') await teams(group, { ...account, userAgent })
   } catch (error) { result = { ok: false, message: String(error) } }
@@ -289,7 +441,16 @@ async function publishOne(site: PublishSite, account: SiteAccountConfig, payload
     data.teamId = team._id
   }
   const auth = credentials(account)
-  if (site === 'acgrip') auth.apiToken = normalizeAcgripToken(account.apiToken)
+  if (site === 'acgrip') {
+    auth.apiToken = normalizeAcgripToken(account.apiToken)
+    auth.apiUrl = normalizeAcgripApiBase(account.apiUrl)
+    if (account.publishAsTeam) {
+      const me = await fetchAcgripMe(data.groupId, account)
+      const chosen = selectAcgripTeam(me.teams, account.identityName, account.publishGroupId)
+      if (!chosen.ok) throw new Error(chosen.error)
+      data.teamId = String(chosen.team.id)
+    }
+  }
   const reply = await Publisher.publish(site, auth, data)
   const success = (url?: string) => ({ site, ok: true, url })
   const failure = (error = message(reply)) => ({ site, ok: false, httpStatus: reply.status, error })
@@ -313,7 +474,19 @@ async function publishOne(site: PublishSite, account: SiteAccountConfig, payload
     const id = body.success ? body.torrent?._id : body.message?.match(/torrent same as\s+(.+)/i)?.[1]
     if (id) return success(`https://bangumi.moe/torrent/${id}`)
   }
-  if (site === 'acgrip' && ok(reply) && body.id != null) return success(`https://acg.rip/t/${body.id}`)
+  if (site === 'acgrip') {
+    if (ok(reply)) {
+      const id = body.data?.id ?? body.id
+      if (id != null) {
+        const isSandbox = normalizeAcgripApiBase(account.apiUrl).includes('/sandbox/')
+        return success(isSandbox ? (body.data?.url || `https://acg.rip/api/ncp/sandbox/v1/posts/${id}`) : `https://acg.rip/t/${id}`)
+      }
+    }
+    if (reply.status === 409 && body.error?.code === 'duplicate_torrent') {
+      const existing = body.error.existing_id
+      return failure(existing != null ? `ACG.RIP 种子已存在（https://acg.rip/t/${existing}）` : 'ACG.RIP 种子已存在')
+    }
+  }
   return failure()
 }
 

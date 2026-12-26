@@ -266,7 +266,6 @@ export function markdownToBbcode(source: string): string {
 }
 
 export function formatDescription(site: PublishSite, source: string): string {
-  if (site === 'acgrip') return `[markdown]\n\n${source.trim()}\n\n[/markdown]`
   const format = SITE_DESCRIPTION_FORMAT[site]
   if (format === 'html') return markdownToHtml(source)
   if (format === 'bbcode') return markdownToBbcode(source)

@@ -19,6 +19,25 @@ export interface Account {
   publishGroupId?: number;
 }
 
+export interface AcgnxWebPage {
+  path: string;
+  url: string;
+  html: string;
+  loggedIn: boolean;
+  challenge: boolean;
+}
+
+export interface AcgnxWebResult {
+  ok: boolean;
+  loggedIn: boolean;
+  pages: AcgnxWebPage[];
+  userAgent: string;
+  error?: string;
+  needsLogin?: boolean;
+  needsVerification?: boolean;
+  notFound?: boolean;
+}
+
 export interface Bounds {
   x: number;
   y: number;
@@ -47,6 +66,20 @@ export interface Drop {
   x: number;
   y: number;
   files: Torrent[];
+}
+
+export interface ManageDeleteTarget {
+  remoteId: string;
+  infoHash: string;
+  origin: string;
+  scope: string;
+  token: string;
+  fields: Record<string, string>;
+}
+
+export interface ManualLoginResult {
+  userAgent: string;
+  verified: boolean;
 }
 
 export interface PageState {
@@ -125,11 +158,15 @@ export const Storage = {
 } as const;
 
 export const Network = {
+  acgnxWebDelete: bind<[string, string, string, string, string], AcgnxWebResult>("Network.AcgnxWebDelete", (group: string, site: string, path: string, infoHash: string, remoteId: string) => [group, site, path, infoHash, remoteId]),
+  acgnxWebList: bind<[string, string, string[], boolean], AcgnxWebResult>("Network.AcgnxWebList", (group: string, site: string, paths: string[], interactive: boolean) => [group, site, paths, interactive]),
   apply: bind<[Proxy], void>("Network.Apply", (proxy: Proxy) => [proxy]),
   cookies: bind<[string, string], Cookie[]>("Network.Cookies", (group: string, site: string) => [group, site]),
   locale: bind<[string], void>("Network.Locale", (value: string) => [value]),
   logout: bind<[boolean], void>("Network.Logout", (all: boolean) => [all]),
-  manualLogin: bind<[string, string], string>("Network.ManualLogin", (group: string, site: string) => [group, site]),
+  manageDelete: bind<[string, string, Account, ManageDeleteTarget], Reply>("Network.ManageDelete", (group: string, site: string, account: Account, target: ManageDeleteTarget) => [group, site, account, target]),
+  manageFetch: bind<[string, string, Account, string], Reply>("Network.ManageFetch", (group: string, site: string, account: Account, path: string) => [group, site, account, path]),
+  manualLogin: bind<[string, string, string, string], ManualLoginResult>("Network.ManualLogin", (group: string, site: string, username: string, password: string) => [group, site, username, password]),
   query: bind<[string, string, string, number], Reply>("Network.Query", (action: string, value: string, key: string, limit: number) => [action, value, key, limit]),
   seed: bind<[string, string, Cookie[]], void>("Network.Seed", (group: string, site: string, values: Cookie[]) => [group, site, values]),
   sessionRequest: bind<[string, string, string, Account, string], Reply>("Network.SessionRequest", (group: string, site: string, action: string, account: Account, value: string) => [group, site, action, account, value]),

@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue'
+import { onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { TooltipProvider } from 'reka-ui'
 import TitleBar from '@renderer/components/layout/TitleBar.vue'
 import SideBar from '@renderer/components/layout/SideBar.vue'
 import UiConfirmDialog from '@renderer/components/ui/UiConfirmDialog.vue'
 import { useAppStore } from '@renderer/stores/app.ts'
+import { useBtManageStore } from '@renderer/stores/bt-manage.ts'
 
 const app = useAppStore()
+const btManage = useBtManageStore()
 const currentRoute = useRoute()
 const router = useRouter()
 watch(() => [app.data.settings.publishMode, currentRoute.meta.anibtOnly], () => {
@@ -22,10 +24,30 @@ function swallowDrop(e: DragEvent): void {
   e.preventDefault()
 }
 
+/** 屏蔽普通界面区域的浏览器默认右键菜单（保留输入框、编辑器和划词选中时的复制粘贴菜单）。 */
+function swallowContextMenu(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null
+  const editable = !!target?.closest('input, textarea, [contenteditable="true"], .cm-editor')
+  const hasSelection = (window.getSelection()?.toString().trim().length ?? 0) > 0
+  if (!editable && !hasSelection) e.preventDefault()
+}
+
+let stopAutoRefresh: (() => void) | null = null
+
 onMounted(() => {
-  void app.load().catch(error => { app.storageError = String(error) })
+  void app.load().then(() => {
+    stopAutoRefresh = btManage.startAutoRefreshLoop()
+  }).catch(error => { app.storageError = String(error) })
   window.addEventListener('dragover', swallowDrop)
   window.addEventListener('drop', swallowDrop)
+  window.addEventListener('contextmenu', swallowContextMenu)
+})
+
+onUnmounted(() => {
+  stopAutoRefresh?.()
+  window.removeEventListener('dragover', swallowDrop)
+  window.removeEventListener('drop', swallowDrop)
+  window.removeEventListener('contextmenu', swallowContextMenu)
 })
 </script>
 

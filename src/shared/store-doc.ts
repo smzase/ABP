@@ -1,8 +1,13 @@
 import {
+  BT_MANAGE_SITES,
   PUBLISH_SITES,
   SUBTITLE_TYPES,
   type AnimeFilenameExample,
   type AppData,
+  type BtManagedAnime,
+  type BtManageSite,
+  type BtSiteRelease,
+  type BtTorrentItem,
   type PublishSite,
   type Settings,
   type SiteAccountConfig,
@@ -15,7 +20,7 @@ import {
   LEGACY_SUBTITLE_PRESET_VERSION,
   SUBTITLE_PRESET_VERSION
 } from './subtitle-detect.ts'
-import { defaultSiteAccount, defaultSiteAccounts } from './sites.ts'
+import { ACGRIP_API_BASE, defaultSiteAccount, defaultSiteAccounts } from './sites.ts'
 
 /**
  * 存储文档：默认值、清洗、合并。
@@ -33,7 +38,8 @@ export function defaultSettings(): Settings {
       presetVersion: SUBTITLE_PRESET_VERSION
     },
     sidebarCollapsed: false,
-    publishMode: 'anibt'
+    publishMode: 'anibt',
+    btManageAutoRefreshMinutes: 60
   }
 }
 
@@ -55,7 +61,8 @@ export function defaultAppData(): AppData {
     defaultTitleTemplateId: null,
     defaultDescTemplateId: null,
     animeTemplates: [],
-    records: []
+    records: [],
+    btManagedAnimes: []
   }
 }
 
@@ -95,16 +102,20 @@ function cleanCookies(v: unknown): StoredSiteCookie[] {
 function cleanSiteAccount(site: PublishSite, v: unknown): SiteAccountConfig {
   const base = defaultSiteAccount(site)
   const x = isObj(v) ? v : {}
+  let apiUrl = str(x.apiUrl, base.apiUrl)
+  // 旧版 ACG.RIP 配置保存了已废弃的 /api/post，平滑迁移到新版发布 API v1
+  if (site === 'acgrip' && /^https:\/\/(?:www\.)?acg\.rip\/api\/post\/?$/i.test(apiUrl.trim())) {
+    apiUrl = ACGRIP_API_BASE
+  }
   return {
     enabled: x.enabled === true,
     apiKey: str(x.apiKey),
-    apiUrl: str(x.apiUrl, base.apiUrl),
+    apiUrl,
     apiToken: str(x.apiToken),
     uid: str(x.uid),
     username: str(x.username),
     password: str(x.password),
-    // Nyaa 仅使用账号密码调用上传 API；旧版留下的网页登录 Cookie 在迁移时丢弃。
-    cookies: site === 'nyaa' ? [] : cleanCookies(x.cookies),
+    cookies: cleanCookies(x.cookies),
     userAgent: str(x.userAgent),
     identityName: str(x.identityName),
     anonymous: x.anonymous === true,
@@ -196,7 +207,13 @@ export function sanitizeAppData(raw: unknown): AppData {
       })()
     },
     sidebarCollapsed: s.sidebarCollapsed === true,
-    publishMode: s.publishMode === 'local' ? 'local' : 'anibt'
+    publishMode: s.publishMode === 'local' ? 'local' : 'anibt',
+    btManageAutoRefreshMinutes: (() => {
+      const minutes = num(s.btManageAutoRefreshMinutes)
+      if (minutes === null) return 60
+      const rounded = Math.floor(minutes)
+      return rounded >= 0 && rounded <= 10080 ? rounded : 60
+    })()
   }
 
   if (Array.isArray(r.groups)) {
@@ -335,6 +352,76 @@ export function sanitizeAppData(raw: unknown): AppData {
           })
         : []
     }))
+  }
+
+  if (Array.isArray(r.btManagedAnimes)) {
+    const cleanRelease = (site: BtManageSite, value: unknown): BtSiteRelease | null => {
+      if (!isObj(value)) return null
+      const remoteId = str(value.remoteId)
+      const infoHash = str(value.infoHash).toLowerCase()
+      const title = str(value.title)
+      if (!remoteId && !infoHash) return null
+      return {
+        site,
+        remoteId,
+        infoHash: /^[\da-f]{40}$/.test(infoHash) ? infoHash : '',
+        title,
+        url: str(value.url),
+        sizeText: str(value.sizeText),
+        publishedAt: num(value.publishedAt),
+        scope: value.scope === 'team' || value.scope === 'personal' ? value.scope : undefined,
+        origin: typeof value.origin === 'string' && value.origin ? value.origin : undefined,
+        status: value.status === 'deleted' ? 'deleted' : 'active',
+        deletedAt: num(value.deletedAt),
+        lastError: typeof value.lastError === 'string' && value.lastError ? value.lastError : undefined
+      }
+    }
+    const cleanTorrent = (value: unknown): BtTorrentItem | null => {
+      if (!isObj(value)) return null
+      const key = str(value.key)
+      const rawSites = isObj(value.sites) ? value.sites : {}
+      const sitesMap: Partial<Record<BtManageSite, BtSiteRelease>> = {}
+      for (const site of BT_MANAGE_SITES) {
+        const cleaned = cleanRelease(site, rawSites[site])
+        if (cleaned) sitesMap[site] = cleaned
+      }
+      if (!key || Object.keys(sitesMap).length === 0) return null
+      const infoHash = str(value.infoHash).toLowerCase()
+      return {
+        key,
+        title: str(value.title),
+        infoHash: /^[\da-f]{40}$/.test(infoHash) ? infoHash : '',
+        episodeKey: str(value.episodeKey),
+        sizeText: str(value.sizeText),
+        publishedAt: num(value.publishedAt),
+        sites: sitesMap
+      }
+    }
+    base.btManagedAnimes = r.btManagedAnimes.filter(isObj).map((item): BtManagedAnime => {
+      const rawErrors = isObj(item.siteErrors) ? item.siteErrors : {}
+      const siteErrors: Partial<Record<BtManageSite, string>> = {}
+      for (const site of BT_MANAGE_SITES) {
+        if (typeof rawErrors[site] === 'string' && rawErrors[site]) siteErrors[site] = rawErrors[site]
+      }
+      const torrents = Array.isArray(item.torrents)
+        ? item.torrents.map(cleanTorrent).filter((entry): entry is BtTorrentItem => entry !== null)
+        : []
+      return {
+        id: str(item.id) || crypto.randomUUID(),
+        groupId: str(item.groupId),
+        animeTemplateId: typeof item.animeTemplateId === 'string' && item.animeTemplateId ? item.animeTemplateId : null,
+        bgmId: num(item.bgmId),
+        mikanBangumiId: num(item.mikanBangumiId),
+        title: str(item.title),
+        coverUrl: str(item.coverUrl),
+        aliases: [...new Set(strArr(item.aliases).map(alias => alias.trim()).filter(Boolean))],
+        lastSyncedAt: num(item.lastSyncedAt),
+        siteErrors,
+        torrents,
+        createdAt: num(item.createdAt, Date.now()) ?? Date.now(),
+        updatedAt: num(item.updatedAt, Date.now()) ?? Date.now()
+      }
+    })
   }
 
   return base

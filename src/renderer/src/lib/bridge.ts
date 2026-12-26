@@ -2,6 +2,7 @@ import { sanitizeAppData } from '@shared/store-doc.ts'
 import type { AppData, GroupAccount, LocalPublishPayload, PublishSite, SiteAccountConfig, SiteConnectionResult } from '@shared/types.ts'
 import { Desktop, Network, Storage, Torrents } from '../mygo.ts'
 import * as services from './services.ts'
+import * as btManage from './bt-manage.ts'
 import { initWeb, mergeSession, web } from './web.ts'
 
 let groups: GroupAccount[] = []
@@ -59,9 +60,13 @@ const api = Object.freeze({
   clearSiteCookies: services.clearSiteCookies,
   checkSite: services.checkSite,
   searchMikan: services.searchMikan,
+  findMikanBangumiId: services.findMikanBangumiId,
   applyProxy: Network.apply,
   testProxySite: async (site: PublishSite): Promise<SiteConnectionResult> => ({ site, ...await Network.testSite(site) }),
-  zhconvertTraditional: services.zhconvertTraditional
+  zhconvertTraditional: services.zhconvertTraditional,
+  scanBtAnime: btManage.scanBtAnime,
+  deleteBtSiteRelease: btManage.deleteBtSiteRelease,
+  deleteBtTorrentSites: btManage.deleteBtTorrentSites
 })
 
 declare global {

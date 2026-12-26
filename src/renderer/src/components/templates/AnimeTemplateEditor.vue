@@ -17,6 +17,7 @@ import UiTagInput from '@renderer/components/ui/UiTagInput.vue'
 import BgmSearchDialog from './BgmSearchDialog.vue'
 import TemplateVariables from './TemplateVariables.vue'
 import { confirm } from '@renderer/lib/confirm.ts'
+import { useMikanSearch } from '@renderer/lib/mikan-search.ts'
 import { cn } from '@renderer/lib/utils.ts'
 import { renderTemplate } from '@shared/template.ts'
 import { RESOLUTIONS, SUBTITLE_TYPES, VIDEO_FORMATS } from '@shared/types.ts'
@@ -89,38 +90,12 @@ async function insertTitleVariable(name: string): Promise<void> {
   el.focus()
   el.setSelectionRange(start + token.length, start + token.length)
 }
-const mikanSearchQuery = ref('')
-const mikanSearching = ref(false)
-const mikanSearched = ref(false)
-const mikanSearchError = ref('')
-const mikanSearchResults = ref<MikanSearchItem[]>([])
+const { state: mikan, search: searchMikanBangumi } = useMikanSearch('bangumi', mikanSearchOpen)
 
 function openMikanSearch(): void {
   if (!tpl.value) return
-  mikanSearchQuery.value = tpl.value.names.zh || tpl.value.names.native || tpl.value.names.romaji || tpl.value.names.en
-  mikanSearchResults.value = []
-  mikanSearched.value = false
-  mikanSearchError.value = ''
+  mikan.query = tpl.value.names.zh || tpl.value.names.native || tpl.value.names.romaji || tpl.value.names.en
   mikanSearchOpen.value = true
-}
-
-async function searchMikanBangumi(): Promise<void> {
-  const query = mikanSearchQuery.value.trim()
-  if (!query) return
-  mikanSearching.value = true
-  mikanSearchError.value = ''
-  try {
-    const response = await window.api.searchMikan('bangumi', query)
-    mikanSearchResults.value = response.ok ? (response.data ?? []) : []
-    mikanSearchError.value = response.ok ? '' : (response.error ?? t('common.empty'))
-    mikanSearched.value = true
-  } catch (error) {
-    mikanSearchResults.value = []
-    mikanSearchError.value = String(error)
-    mikanSearched.value = true
-  } finally {
-    mikanSearching.value = false
-  }
 }
 
 function pickMikanBangumi(item: MikanSearchItem): void {
@@ -577,20 +552,24 @@ async function remove(): Promise<void> {
     <UiDialog v-model:open="mikanSearchOpen" :title="t('tpl.searchMikanBangumi')">
       <div class="flex gap-2">
         <UiInput
-          v-model="mikanSearchQuery"
+          v-model="mikan.query"
           :placeholder="t('tpl.mikanSearchPlaceholder')"
           data-probe="mikan-bangumi-search-input"
-          @keydown.enter="searchMikanBangumi"
+          @keydown.enter="searchMikanBangumi()"
         />
-        <UiButton :disabled="mikanSearching || !mikanSearchQuery.trim()" @click="searchMikanBangumi">
-          <Loader2 v-if="mikanSearching" class="h-4 w-4 animate-spin" />
+        <UiButton :disabled="mikan.loading || !mikan.query.trim()" @click="searchMikanBangumi()">
+          <Loader2 v-if="mikan.loading && mikan.query" class="h-4 w-4 animate-spin" />
           <Search v-else class="h-4 w-4" />
           {{ t('common.search') }}
+        </UiButton>
+        <UiButton variant="outline" data-probe="mikan-season" :disabled="mikan.loading" @click="searchMikanBangumi('season')">
+          <Loader2 v-if="mikan.loading && !mikan.query" class="h-4 w-4 animate-spin" />
+          {{ t('tpl.mikanSeason') }}
         </UiButton>
       </div>
       <div class="max-h-72 overflow-y-auto rounded-md border" data-probe="mikan-bangumi-search-results">
         <button
-          v-for="item in mikanSearchResults"
+          v-for="item in mikan.items"
           :key="item.id"
           class="flex w-full cursor-pointer items-center justify-between gap-3 border-b px-3 py-2 text-left last:border-b-0 hover:bg-accent"
           @click="pickMikanBangumi(item)"
@@ -603,13 +582,16 @@ async function remove(): Promise<void> {
           </span>
           <span class="shrink-0 font-mono text-xs text-muted-foreground">Mikan:{{ item.id }}</span>
         </button>
-        <div v-if="mikanSearchError" class="p-4 text-center text-xs text-destructive">{{ mikanSearchError }}</div>
-        <div v-else-if="mikanSearched && mikanSearchResults.length === 0" class="p-4 text-center text-xs text-muted-foreground">
+        <div v-if="mikan.error" class="p-4 text-center text-xs text-destructive">{{ mikan.error }}</div>
+        <div v-else-if="mikan.searched && !mikan.items.length" class="p-4 text-center text-xs text-muted-foreground">
           {{ t('common.empty') }}
         </div>
-        <div v-else-if="!mikanSearched" class="p-4 text-center text-xs text-muted-foreground">
-          {{ t('tpl.mikanSearchHint') }}
+        <div v-else-if="!mikan.searched" class="p-4 text-center text-xs text-muted-foreground">
+          {{ t(mikan.loading ? 'common.loading' : 'tpl.mikanSearchHint') }}
         </div>
+        <UiButton v-if="mikan.hasMore" class="w-full" variant="ghost" size="sm" :disabled="mikan.loading" @click="searchMikanBangumi('more')">
+          {{ t('records.loadMore') }}
+        </UiButton>
       </div>
     </UiDialog>
 

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { AlertCircle, CheckCircle2, ExternalLink, Loader2, LogIn, RefreshCw, Search, Trash2, XCircle } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@renderer/stores/app.ts'
+import { useMikanSearch } from '@renderer/lib/mikan-search.ts'
 import { toPlain } from '@shared/plain.ts'
 import { siteConfigurationError, SITE_LABELS } from '@shared/sites.ts'
 import type { MikanSearchItem, PublishSite, SiteLoginResult } from '@shared/types.ts'
@@ -22,6 +23,9 @@ const group = computed(() => app.data.groups.find((item) => item.id === props.gr
 const account = computed(() => group.value?.sites[props.site])
 const forced = computed(() => props.site === 'anibt' && app.data.settings.publishMode === 'anibt')
 const cookieSite = computed(() => props.site === 'dmhy' || props.site === 'bangumiMoe')
+const webManageSite = computed(() =>
+  props.site === 'mikan' || props.site === 'nyaa' || props.site === 'acgnxAsia' || props.site === 'acgnxGlobal'
+)
 
 type CheckDisplay = { ok: boolean; verified: boolean; text: string }
 type MikanGroupSearchRow = {
@@ -40,9 +44,19 @@ const checking = computed(() => checkingSites.value[resultKey.value] === true)
 const loggingIn = computed(() => loggingInSites.value[resultKey.value] === true)
 const clearing = computed(() => clearingSites.value[resultKey.value] === true)
 const result = computed(() => results.value[resultKey.value] ?? null)
-const searchQuery = ref('')
-const searching = ref(false)
-const searchResults = ref<MikanGroupSearchRow[]>([])
+const { state: mikan, search: searchMikan } = useMikanSearch('subtitleGroup', resultKey)
+const searchResults = computed(() => {
+  const rows: MikanGroupSearchRow[] = mikan.items.map(item => ({
+    key: `sub-${item.id}`, name: item.name.toLowerCase(), subtitleGroup: item
+  }))
+  for (const item of mikan.publishGroups) {
+    const name = item.name.toLowerCase()
+    const row = rows.find(entry => entry.name === name && !entry.publishGroup)
+    if (row) row.publishGroup = item
+    else rows.push({ key: `pub-${item.id}`, name, publishGroup: item })
+  }
+  return rows
+})
 const subtitleGroupIdText = ref('')
 const publishGroupIdText = ref('')
 const captchaCodes = ref<Record<string, string>>({})
@@ -113,7 +127,7 @@ async function check(): Promise<void> {
   const key = resultKey.value
   const current = account.value
   const missing = siteConfigurationError(site, current)
-  if (missing) {
+  if (missing && !(webManageSite.value && current.cookies.length > 0)) {
     results.value[key] = { ok: false, verified: true, text: missing }
     current.status = missing
     return
@@ -240,31 +254,6 @@ async function clearCookies(): Promise<void> {
   }
 }
 
-async function searchMikan(): Promise<void> {
-  const query = searchQuery.value.trim()
-  if (!query) return
-  searching.value = true
-  try {
-    const [subtitle, publish] = await Promise.all([
-      window.api.searchMikan('subtitleGroup', query),
-      window.api.searchMikan('publishGroup', query)
-    ])
-    const rows = new Map<string, MikanGroupSearchRow>()
-    for (const item of subtitle.ok ? (subtitle.data ?? []) : []) {
-      const key = item.name.trim().toLocaleLowerCase()
-      rows.set(key, { key, name: item.name, subtitleGroup: item })
-    }
-    for (const item of publish.ok ? (publish.data ?? []) : []) {
-      const key = item.name.trim().toLocaleLowerCase()
-      const current = rows.get(key)
-      rows.set(key, current ? { ...current, publishGroup: item } : { key, name: item.name, publishGroup: item })
-    }
-    searchResults.value = [...rows.values()]
-  } finally {
-    searching.value = false
-  }
-}
-
 function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem): void {
   if (!account.value) return
   if (kind === 'subtitleGroup') {
@@ -329,13 +318,15 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
         </div>
       </div>
       <div class="flex gap-2">
-        <UiInput v-model="searchQuery" :placeholder="t('accounts.mikanGroupSearch')" @keydown.enter="searchMikan" />
-        <UiButton variant="outline" :disabled="searching || !searchQuery.trim()" @click="searchMikan">
-          <Loader2 v-if="searching" class="h-4 w-4 animate-spin" />
+        <UiInput v-model="mikan.query" :placeholder="t('accounts.mikanGroupSearch')" @keydown.enter="searchMikan()" />
+        <UiButton variant="outline" :disabled="mikan.loading || !mikan.query.trim()" @click="searchMikan()">
+          <Loader2 v-if="mikan.loading" class="h-4 w-4 animate-spin" />
           <Search v-else class="h-4 w-4" />
           {{ t('accounts.searchId') }}
         </UiButton>
       </div>
+      <div v-if="mikan.error" class="text-xs text-destructive">{{ mikan.error }}</div>
+      <div v-else-if="mikan.searched && !searchResults.length" class="text-xs text-muted-foreground">{{ t('common.empty') }}</div>
       <div v-if="searchResults.length" class="max-h-40 overflow-y-auto rounded-md border" data-probe="mikan-search-results">
         <div class="grid grid-cols-2 border-b bg-muted/40 px-3 py-1.5 text-xs font-medium text-muted-foreground">
           <span>{{ t('accounts.subtitleGroupId') }}</span>
@@ -364,12 +355,47 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
           </button>
         </div>
       </div>
+      <UiButton v-if="mikan.hasMore" variant="ghost" size="sm" :disabled="mikan.loading" @click="searchMikan('more')">
+        {{ t('records.loadMore') }}
+      </UiButton>
+      <div class="flex flex-col gap-3 rounded-md border bg-muted/20 p-3" data-probe="mikan-web-manage-login">
+        <div>
+          <div class="text-sm font-medium">{{ t('accounts.webManageLoginTitle') }}</div>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ t('accounts.mikanWebManageHint') }}</p>
+        </div>
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="flex flex-col gap-1.5"><UiLabel>{{ t('accounts.username') }}</UiLabel><UiInput v-model="account.username" /></div>
+          <div class="flex flex-col gap-1.5"><UiLabel>{{ t('accounts.password') }}</UiLabel><UiSecretInput v-model="account.password" /></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <UiButton
+            variant="outline"
+            data-probe="site-credential-login"
+            :disabled="accountBusy || !account.username.trim() || !account.password"
+            @click="loginWithCredentials"
+          >
+            <Loader2 v-if="loggingIn" class="h-4 w-4 animate-spin" /><LogIn v-else class="h-4 w-4" />
+            {{ loggingIn ? t('accounts.loggingIn') : t('accounts.login') }}
+          </UiButton>
+          <UiButton variant="outline" data-probe="site-open-login" :disabled="accountBusy" @click="openWebLogin">
+            <ExternalLink class="h-4 w-4" />
+            {{ t('accounts.openLogin') }}
+          </UiButton>
+          <UiButton variant="outline" data-probe="site-clear-cookies" :disabled="accountBusy" @click="clearCookies">
+            <Loader2 v-if="clearing" class="h-4 w-4 animate-spin" /><Trash2 v-else class="h-4 w-4" />
+            {{ t('accounts.clearCookies') }}
+          </UiButton>
+          <UiBadge :variant="account.cookies.length ? 'default' : 'secondary'">
+            {{ account.cookies.length ? t('accounts.cookiesCaptured', { count: account.cookies.length }) : t('accounts.noCookies') }}
+          </UiBadge>
+        </div>
+      </div>
     </template>
 
     <template v-else-if="site === 'acgrip'">
       <div class="flex flex-col gap-1.5">
         <UiLabel>API URL</UiLabel>
-        <UiInput v-model="account.apiUrl" class="font-mono" placeholder="https://acg.rip/api/post" />
+        <UiInput v-model="account.apiUrl" class="font-mono" placeholder="https://acg.rip/api/ncp/publish/v1" />
       </div>
       <div class="flex flex-col gap-1.5">
         <UiLabel>API Token</UiLabel>
@@ -381,12 +407,39 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
           <UiSwitch v-model="account.publishAsTeam" /> {{ t('accounts.acgripPublishAsTeam') }}
         </label>
       </UiTooltip>
+      <div v-if="account.publishAsTeam" class="flex flex-col gap-1.5">
+        <UiLabel>{{ t('accounts.identityName') }}（{{ t('common.optional') }}）</UiLabel>
+        <UiInput v-model="account.identityName" :placeholder="t('accounts.acgripTeamNameHint')" />
+      </div>
     </template>
 
     <template v-else-if="site === 'acgnxAsia' || site === 'acgnxGlobal'">
       <div class="grid gap-3 md:grid-cols-2">
         <div class="flex flex-col gap-1.5"><UiLabel>UID</UiLabel><UiInput v-model="account.uid" /></div>
         <div class="flex flex-col gap-1.5"><UiLabel>API Token</UiLabel><UiSecretInput v-model="account.apiToken" class="font-mono" /></div>
+      </div>
+      <div class="flex flex-col gap-3 rounded-md border bg-muted/20 p-3" data-probe="acgnx-web-manage-login">
+        <div>
+          <div class="text-sm font-medium">{{ t('accounts.webManageLoginTitle') }}</div>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ t('accounts.acgnxWebManageHint') }}</p>
+        </div>
+        <div class="grid gap-3 md:grid-cols-2">
+          <div class="flex flex-col gap-1.5"><UiLabel>{{ t('accounts.username') }}</UiLabel><UiInput v-model="account.username" /></div>
+          <div class="flex flex-col gap-1.5"><UiLabel>{{ t('accounts.password') }}</UiLabel><UiSecretInput v-model="account.password" /></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <UiButton variant="outline" data-probe="site-open-login" :disabled="accountBusy" @click="openWebLogin">
+            <Loader2 v-if="loggingIn" class="h-4 w-4 animate-spin" /><ExternalLink v-else class="h-4 w-4" />
+            {{ loggingIn ? t('accounts.loggingIn') : t('accounts.openLogin') }}
+          </UiButton>
+          <UiButton variant="outline" data-probe="site-clear-cookies" :disabled="accountBusy" @click="clearCookies">
+            <Loader2 v-if="clearing" class="h-4 w-4 animate-spin" /><Trash2 v-else class="h-4 w-4" />
+            {{ t('accounts.clearCookies') }}
+          </UiButton>
+          <UiBadge :variant="account.cookies.length ? 'default' : 'secondary'">
+            {{ account.cookies.length ? t('accounts.cookiesCaptured', { count: account.cookies.length }) : t('accounts.noCookies') }}
+          </UiBadge>
+        </div>
       </div>
     </template>
 
@@ -398,6 +451,25 @@ function pickMikan(kind: 'subtitleGroup' | 'publishGroup', item: MikanSearchItem
       <label class="flex cursor-pointer items-center gap-2 text-sm" data-probe="nyaa-anonymous">
         <UiSwitch v-model="account.anonymous" /> {{ t('accounts.anonymousPublish') }}
       </label>
+      <div class="flex flex-col gap-3 rounded-md border bg-muted/20 p-3" data-probe="nyaa-web-manage-login">
+        <div>
+          <div class="text-sm font-medium">{{ t('accounts.webManageLoginTitle') }}</div>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ t('accounts.nyaaWebManageHint') }}</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <UiButton variant="outline" data-probe="site-open-login" :disabled="accountBusy" @click="openWebLogin">
+            <Loader2 v-if="loggingIn" class="h-4 w-4 animate-spin" /><ExternalLink v-else class="h-4 w-4" />
+            {{ loggingIn ? t('accounts.loggingIn') : t('accounts.openLogin') }}
+          </UiButton>
+          <UiButton variant="outline" data-probe="site-clear-cookies" :disabled="accountBusy" @click="clearCookies">
+            <Loader2 v-if="clearing" class="h-4 w-4 animate-spin" /><Trash2 v-else class="h-4 w-4" />
+            {{ t('accounts.clearCookies') }}
+          </UiButton>
+          <UiBadge :variant="account.cookies.length ? 'default' : 'secondary'">
+            {{ account.cookies.length ? t('accounts.cookiesCaptured', { count: account.cookies.length }) : t('accounts.noCookies') }}
+          </UiBadge>
+        </div>
+      </div>
     </template>
 
     <template v-else-if="cookieSite">

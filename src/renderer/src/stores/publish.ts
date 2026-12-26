@@ -25,6 +25,7 @@ import {
 import { i18n } from '@renderer/i18n/index.ts'
 import { genId } from '@renderer/lib/utils.ts'
 import { useAppStore } from './app.ts'
+import { useBtManageStore } from './bt-manage.ts'
 import { enabledSites, isSiteConfigured } from '@shared/sites.ts'
 
 /** 校验问题 → 人话。store 不在组件 setup 作用域里，直接用全局 i18n 实例（和 app store 一个路子） */
@@ -69,6 +70,7 @@ export interface BatchOptions {
 
 export const usePublishStore = defineStore('publish', () => {
   const app = useAppStore()
+  const btManage = useBtManageStore()
   const entries = ref<PublishEntry[]>([])
   const stage = ref<'config' | 'final'>('config')
   const publishing = ref(false)
@@ -511,6 +513,14 @@ export const usePublishStore = defineStore('publish', () => {
         if (publishOk) {
           void window.api.removeTorrent(entry.torrentToken)
           if (mode === 'local') void window.api.removeLocalArchive(recordId)
+        }
+        if (!opts.preview && siteResults.some(item => item.ok)) {
+          btManage.schedulePostPublishRefresh({
+            groupId: group.id,
+            bgmId: tpl.bgmId,
+            animeTemplateId: tpl.id,
+            title: entry.title
+          })
         }
       } catch (err) {
         const current = entries.value.find(item => item.id === id)
