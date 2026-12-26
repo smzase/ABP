@@ -25,9 +25,9 @@
 ![发布](assets/发布.webp)
 ![番剧模板](assets/番剧模板.webp)
 ![标题模板](assets/标题模板.webp)
-![站点账号](assets/站点账号.webp)
 ![BT发布管理](assets/BT发布管理_1.webp)
 ![BT发布管理](assets/BT发布管理_2.webp)
+![站点账号](assets/站点账号.webp)
 
 ## 验证与打包
 
