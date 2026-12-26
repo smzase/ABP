@@ -82,7 +82,9 @@ export async function checkPublish(evaluate, waitFor) {
     })
     await waitFor(() => evaluate(`!!document.querySelector('[data-probe="records-list"]')`), 'empty AniBT records')
     await evaluate(`document.querySelector('[data-publish-mode="local"]').click()`)
-    await waitFor(() => evaluate(`document.querySelectorAll('[data-probe="record-expand"]').length === 2`), 'local records after mode change')
+    await waitFor(() => evaluate(`!!document.querySelector('[data-record-anime]')`), 'local anime cover card after mode change')
+    await evaluate(`document.querySelector('[data-record-anime]').click()`)
+    await waitFor(() => evaluate(`document.querySelectorAll('[data-probe="record-expand"]').length === 2`), 'local records inside anime detail')
     await evaluate(`document.querySelectorAll('[data-probe="record-expand"]').forEach(button => button.click())`)
     await run(() => {
       const buttons = document.querySelectorAll('[data-retry-site="acgrip"]')
@@ -95,6 +97,9 @@ export async function checkPublish(evaluate, waitFor) {
     await evaluate(`document.querySelector('[data-retry-site="acgrip"]').click()`)
     await waitFor(() => run(({ store, calls }) => !store.busy && calls.removed.length === 1), 'successful retry cleanup')
     assert.deepEqual(await run(({ calls, app }) => [calls.retries, calls.removed[0] === app.data.records[0].id, app.data.records[0].status]), [[['acgrip'], ['acgrip']], true, 'ok'])
+    await evaluate(`document.querySelector('[data-probe="records-anime-detail"] button').click()`)
+    await waitFor(() => evaluate(`!!document.querySelector('[data-records-view="list"]')`), 'records home view')
+    await evaluate(`document.querySelector('[data-records-view="list"]').click()`)
     await run(({ app }) => {
       const first = app.data.records[0]
       app.data.records = Array.from({ length: 24 }, (_, index) => ({ ...first, id: `fixture-${index}` }))

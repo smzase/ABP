@@ -18,6 +18,7 @@ import { BT_MANAGE_SITES, type BtManagedAnime } from '@shared/types.ts'
 import { normalizeBtMatchText } from '@shared/bt-manage.ts'
 import BtAddAnimeDialog from '@renderer/components/bt-manage/BtAddAnimeDialog.vue'
 import BtAnimeDetail from '@renderer/components/bt-manage/BtAnimeDetail.vue'
+import CachedCover from '@renderer/components/CachedCover.vue'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiButton from '@renderer/components/ui/UiButton.vue'
 import UiCard from '@renderer/components/ui/UiCard.vue'
@@ -174,7 +175,6 @@ const autoRefreshLabel = computed(() => {
       <div v-if="app.data.btManagedAnimes.length === 0" class="flex h-full min-h-72 flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-8 text-center">
         <Film class="h-10 w-10 text-muted-foreground/50" />
         <div class="text-sm font-medium">{{ t('btManage.emptyTitle') }}</div>
-        <p class="max-w-md text-xs text-muted-foreground">{{ t('btManage.emptyDesc') }}</p>
         <UiButton size="sm" @click="openAdd">
           <Plus class="h-4 w-4" />
           {{ t('btManage.addAnime') }}
@@ -195,19 +195,13 @@ const autoRefreshLabel = computed(() => {
         >
           <!-- 番剧封面 -->
           <div class="relative aspect-[3/4] w-full overflow-hidden bg-muted/40">
-            <img
-              v-if="anime.coverUrl"
+            <CachedCover
               :src="anime.coverUrl"
               :alt="anime.title"
-              draggable="false"
-              class="h-full w-full select-none object-cover transition-transform duration-300 group-hover:scale-105 [-webkit-user-drag:none]"
-              loading="lazy"
-              @dragstart.prevent
+              :fallback-text="anime.title"
+              img-class="transition-transform duration-300 group-hover:scale-105"
+              icon-class="h-9 w-9"
             />
-            <div v-else class="flex h-full w-full flex-col items-center justify-center gap-1.5 p-3 text-center text-muted-foreground/60">
-              <Film class="h-9 w-9" />
-              <span class="line-clamp-3 text-xs">{{ anime.title }}</span>
-            </div>
 
             <!-- 左上角站点错误提醒 -->
             <UiTooltip v-if="errorSummary(anime)" :content="errorSummary(anime)">

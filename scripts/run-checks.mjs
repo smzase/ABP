@@ -24,6 +24,7 @@ import { sortLanguages } from '../src/shared/constants.ts'
 import {
   detectSubtitle,
   DEFAULT_SUBTITLE_RULES,
+  isBoundaryProtectedWord,
   SUBTITLE_PRESET_VERSION,
   updateSubtitlePresets
 } from '../src/shared/subtitle-detect.ts'
@@ -154,15 +155,22 @@ ok('数据目录：迁移验证、原目录保留、重启定位与重复迁移'
     const source = path.join(root, 'default'), target = path.join(root, 'custom'), second = path.join(root, 'second')
     for (const dir of [source, target, second]) fs.mkdirSync(dir)
     fs.writeFileSync(path.join(source, 'config.json'), '{"version":1}')
+    fs.writeFileSync(path.join(source, 'records.json'), '[{"id":"r1"}]')
+    fs.writeFileSync(path.join(source, 'bt-manage.json'), '[{"id":"b1"}]')
     const encrypted = JSON.stringify(sealSecrets({ group: { anibt: { apiKey: 'test-only-key' } } }))
     fs.writeFileSync(path.join(source, 'secrets.json'), encrypted)
     fs.mkdirSync(path.join(source, 'pending-torrents'))
     fs.writeFileSync(path.join(source, 'pending-torrents', 'retry.torrent'), Buffer.from([0, 255, 12]))
+    fs.mkdirSync(path.join(source, 'covers'))
+    fs.writeFileSync(path.join(source, 'covers', 'sample.png'), Buffer.from([137, 80, 78, 71]))
     const dirs = new DataDirectory(source)
     assert.equal(dirs.get(), source)
     assert.equal(dirs.change(target), fs.realpathSync(target))
     assert.equal(fs.readFileSync(path.join(target, 'secrets.json'), 'utf8'), encrypted)
+    assert.equal(fs.readFileSync(path.join(target, 'records.json'), 'utf8'), '[{"id":"r1"}]')
+    assert.equal(fs.readFileSync(path.join(target, 'bt-manage.json'), 'utf8'), '[{"id":"b1"}]')
     assert.deepEqual(fs.readFileSync(path.join(target, 'pending-torrents', 'retry.torrent')), Buffer.from([0, 255, 12]))
+    assert.deepEqual(fs.readFileSync(path.join(target, 'covers', 'sample.png')), Buffer.from([137, 80, 78, 71]))
     assert.ok(fs.existsSync(path.join(source, 'config.json')))
     assert.equal(new DataDirectory(source).get(), fs.realpathSync(target))
     assert.equal(dirs.change(target), fs.realpathSync(target))
@@ -346,6 +354,10 @@ ok('长词优先：CHS_JP 不被 CHS 抢先', () => {
 ok('短词边界：DSC / SCREEN 里的 SC 不算简体', () => {
   const r = detectSubtitle('Movie SCREENSHOTS', DEFAULT_SUBTITLE_RULES)
   assert.ok(!r.languages.includes('CHS'))
+  assert.equal(isBoundaryProtectedWord('SC'), true)
+  assert.equal(isBoundaryProtectedWord('RAW'), true)
+  assert.equal(isBoundaryProtectedWord('BIG5'), false)
+  assert.equal(isBoundaryProtectedWord('简日'), false)
 })
 ok('繁体内嵌', () => {
   const r = detectSubtitle('标题 繁體內嵌', DEFAULT_SUBTITLE_RULES)

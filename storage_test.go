@@ -34,9 +34,13 @@ func TestElectronRoundTrip(test *testing.T) {
 	dir := test.TempDir()
 	store := &Storage{}
 	mustSucceed(test, store.init(dir))
-	config := []byte(`{"groups":[{"id":"flat","slug":"group"},{"id":"sub","sites":{"anibt":{"enabled":true}}}],"records":[{"id":"rec","title":"未发布"}]}`)
+	config := []byte(`{"groups":[{"id":"flat","slug":"group"},{"id":"sub","sites":{"anibt":{"enabled":true}}}]}`)
+	records := []byte(`[{"id":"rec","title":"未发布"}]`)
+	btManaged := []byte(`[{"id":"bt1","title":"测试番剧"}]`)
 	secrets := nodeCipher(test, "sealSecrets", []byte(`{"flat":"v1key","sub/anibt/username":"legacy@email","sub/anibt/password":"秘密","sub/mikan/apiToken":"mikanToken","sub/nyaa/cookies":"[{\"name\":\"stale\"}]"}`))
 	mustSucceed(test, os.WriteFile(filepath.Join(dir, "config.json"), config, 0600))
+	mustSucceed(test, os.WriteFile(filepath.Join(dir, "records.json"), records, 0600))
+	mustSucceed(test, os.WriteFile(filepath.Join(dir, "bt-manage.json"), btManaged, 0600))
 	mustSucceed(test, os.WriteFile(filepath.Join(dir, "secrets.json"), secrets, 0600))
 	doc, err := store.Load()
 	mustSucceed(test, err)
@@ -52,13 +56,20 @@ func TestElectronRoundTrip(test *testing.T) {
 	mustSucceed(test, err)
 	raw, err := store.read("config.json")
 	mustSucceed(test, err)
-	for _, value := range []string{"v1key", "mikanToken", "legacy@email", "秘密", "stale"} {
+	for _, value := range []string{"v1key", "mikanToken", "legacy@email", "秘密", "stale", "未发布", "测试番剧"} {
 		if bytes.Contains(raw, []byte(value)) {
-			test.Fatal("unredacted credential in config")
+			test.Fatalf("unexpected value %q in config.json", value)
 		}
 	}
-	if !bytes.Contains(raw, []byte("未发布")) {
-		test.Fatal("lost record")
+	recRaw, err := store.read("records.json")
+	mustSucceed(test, err)
+	if !bytes.Contains(recRaw, []byte("未发布")) {
+		test.Fatal("lost record in records.json")
+	}
+	btRaw, err := store.read("bt-manage.json")
+	mustSucceed(test, err)
+	if !bytes.Contains(btRaw, []byte("测试番剧")) {
+		test.Fatal("lost managed anime in bt-manage.json")
 	}
 	raw, err = store.read("secrets.json")
 	mustSucceed(test, err)
@@ -130,7 +141,13 @@ func TestMoveAndRetry(test *testing.T) {
 		test.Fatal("nonempty destination accepted")
 	}
 	store.picked = target
-	_, err := store.Save(Document{"groups": []any{}}, target)
+	mustSucceed(test, os.MkdirAll(filepath.Join(root, "covers"), 0700))
+	mustSucceed(test, os.WriteFile(filepath.Join(root, "covers", "sample.jpg"), []byte{0xff, 0xd8, 0xff, 0xd9}, 0600))
+	_, err := store.Save(Document{
+		"groups":          []any{},
+		"records":         []any{Document{"id": "rec1", "title": "发布条目"}},
+		"btManagedAnimes": []any{Document{"id": "bt1", "title": "管理番剧"}},
+	}, target)
 	mustSucceed(test, err)
 	reopened := &Storage{}
 	mustSucceed(test, reopened.init(root))
@@ -140,6 +157,14 @@ func TestMoveAndRetry(test *testing.T) {
 	mustSucceed(test, err)
 	if !os.SameFile(reopenedInfo, targetInfo) {
 		test.Fatalf("data-location.json selected %q, want %q", reopened.Dir(), target)
+	}
+	if data, err := os.ReadFile(filepath.Join(target, "covers", "sample.jpg")); err != nil || len(data) != 4 {
+		test.Fatal("covers directory not copied during migration")
+	}
+	migratedDoc, err := reopened.Load()
+	mustSucceed(test, err)
+	if len(migratedDoc["records"].([]any)) != 1 || len(migratedDoc["btManagedAnimes"].([]any)) != 1 {
+		test.Fatal("split json files not copied during migration")
 	}
 	pool.storage = reopened
 	data, err := pool.Restore("rec")

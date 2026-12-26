@@ -116,11 +116,13 @@ async function createFromSearch(item: BgmSearchItem): Promise<void> {
       names.romaji,
       names.en
     ]).catch(() => null)
+    const coverUrl = (detail.ok ? detail.data?.image : '') || item.image || ''
     const defaults = defaultTemplateContent()
     app.data.animeTemplates.push({
       id: genId(),
       bgmId: item.bgmId,
       mikanBangumiId,
+      coverUrl,
       names: {
         zh: names.nameCn || item.nameCn || '',
         zhTw: '',
@@ -162,6 +164,7 @@ function createBlank(id: number | null, name: string): void {
     id: genId(),
     bgmId: id,
     mikanBangumiId: null,
+    coverUrl: '',
     names: { zh: name, zhTw: '', romaji: '', en: '', native: '' },
     groupId: '',
     customTags: [],

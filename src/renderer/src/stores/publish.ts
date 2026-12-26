@@ -26,6 +26,7 @@ import { i18n } from '@renderer/i18n/index.ts'
 import { genId } from '@renderer/lib/utils.ts'
 import { useAppStore } from './app.ts'
 import { useBtManageStore } from './bt-manage.ts'
+import { resolveCoverSource } from '@renderer/lib/covers.ts'
 import { enabledSites, isSiteConfigured } from '@shared/sites.ts'
 
 /** 校验问题 → 人话。store 不在组件 setup 作用域里，直接用全局 i18n 实例（和 app store 一个路子） */
@@ -500,6 +501,13 @@ export const usePublishStore = defineStore('publish', () => {
           status: publishOk ? 'ok' : 'failed',
           message: publishMessage || undefined,
           mode,
+          coverUrl:
+            template?.coverUrl ||
+            tpl.coverUrl ||
+            app.data.btManagedAnimes.find(
+              (item) => (tpl.bgmId != null && item.bgmId === tpl.bgmId) || item.animeTemplateId === tpl.id
+            )?.coverUrl ||
+            '',
           torrentFileName: entry.fileName,
           descriptionMd: entry.description,
           mikanBangumiId: tpl.mikanBangumiId,
@@ -510,6 +518,24 @@ export const usePublishStore = defineStore('publish', () => {
           siteResults
         }
         app.data.records.unshift(record)
+        if (record.coverUrl) {
+          void resolveCoverSource(record.coverUrl)
+        } else if (tpl.bgmId) {
+          const targetBgmId = tpl.bgmId
+          const targetTplId = tpl.id
+          void window.api
+            .anibtBgmDetails(targetBgmId)
+            .then((res) => {
+              const image = res.ok ? res.data?.image?.trim() : ''
+              if (!image) return
+              const savedTpl = app.data.animeTemplates.find((item) => item.id === targetTplId)
+              if (savedTpl && !savedTpl.coverUrl) savedTpl.coverUrl = image
+              const savedRecord = app.data.records.find((item) => item.id === recordId)
+              if (savedRecord && !savedRecord.coverUrl) savedRecord.coverUrl = image
+              void resolveCoverSource(image)
+            })
+            .catch(() => undefined)
+        }
         if (publishOk) {
           void window.api.removeTorrent(entry.torrentToken)
           if (mode === 'local') void window.api.removeLocalArchive(recordId)

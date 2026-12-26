@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Pencil, Plus, Trash2, X } from '@lucide/vue'
+import { Pencil, Plus, Trash2 } from '@lucide/vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@renderer/stores/app.ts'
 import { genId } from '@renderer/lib/utils.ts'
@@ -119,7 +119,6 @@ function enabledCount(group: GroupAccount): number {
         </nav>
         <div class="min-w-0 overflow-y-auto pr-1"><SiteAccountEditor :group-id="editingGroup.id" :site="activeSite" /></div>
       </div>
-      <div class="flex justify-end"><UiButton variant="outline" @click="editorOpen = false"><X class="h-4 w-4" />{{ t('common.close') }}</UiButton></div>
     </UiDialog>
   </div>
 </template>

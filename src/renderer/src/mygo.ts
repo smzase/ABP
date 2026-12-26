@@ -182,6 +182,13 @@ export const Torrents = {
   restore: bind<[string], string>("Torrents.Restore", (id: string) => [id]),
 } as const;
 
+export const Covers = {
+  /** Pick 打开本地图片选择器并将所选图片复制到 covers/ 目录，返回 cover:// 引用。 */
+  pick: bind<[], string>("Covers.Pick", () => []),
+  /** Resolve 读取本地缓存封面，若未缓存则下载到数据目录 covers/ 并返回 data URL。 */
+  resolve: bind<[string], string>("Covers.Resolve", (source: string) => [source]),
+} as const;
+
 export const Publisher = {
   publish: bind<[string, Account, Upload], Reply>("Publisher.Publish", (site: string, account: Account, data: Upload) => [site, account, data]),
 } as const;

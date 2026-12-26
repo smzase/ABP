@@ -271,6 +271,7 @@ export function sanitizeAppData(raw: unknown): AppData {
         id: str(a.id) || crypto.randomUUID(),
         bgmId: num(a.bgmId),
         mikanBangumiId: num(a.mikanBangumiId),
+        coverUrl: str(a.coverUrl),
         names: {
           zh: str(names.zh),
           zhTw: str(names.zhTw),
@@ -331,6 +332,7 @@ export function sanitizeAppData(raw: unknown): AppData {
       status: x.status === 'deleted' || x.status === 'failed' ? x.status : 'ok',
       message: typeof x.message === 'string' ? x.message : undefined,
       mode: x.mode === 'local' ? 'local' : 'anibt',
+      coverUrl: str(x.coverUrl),
       torrentFileName: str(x.torrentFileName),
       descriptionMd: str(x.descriptionMd),
       mikanBangumiId: num(x.mikanBangumiId),

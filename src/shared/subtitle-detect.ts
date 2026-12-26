@@ -187,12 +187,18 @@ export interface SubtitleDetectResult {
   hits: string[]
 }
 
+/** 误判防护：纯字母数字短词（≤3 位，如 SC/TC/EN/JP）必须独立出现（前后非字母数字） */
+export function isBoundaryProtectedWord(word: string): boolean {
+  const trimmed = word.trim()
+  return /^[A-Z0-9]+$/i.test(trimmed) && trimmed.length <= 3
+}
+
 /** 误判防护：SC/TC/EN/JP 这类短词必须独立出现（前后非字母数字） */
 function isWordHit(name: string, word: string): boolean {
   const idx = name.indexOf(word)
   if (idx < 0) return false
   // 纯字母数字短词（≤3）要求边界
-  if (/^[A-Z0-9]+$/i.test(word) && word.length <= 3) {
+  if (isBoundaryProtectedWord(word)) {
     const before = idx > 0 ? name[idx - 1] : ''
     const after = idx + word.length < name.length ? name[idx + word.length] : ''
     if (/[A-Z0-9]/i.test(before) || /[A-Z0-9]/i.test(after)) return false

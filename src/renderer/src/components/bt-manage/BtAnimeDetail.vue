@@ -9,7 +9,6 @@ import {
   Copy,
   Eraser,
   ExternalLink,
-  Film,
   Loader2,
   Pencil,
   RefreshCw,
@@ -24,6 +23,7 @@ import { SITE_LABELS, siteManageDeleteError } from '@shared/sites.ts'
 import { groupTorrentsByEpisode, normalizeBtMatchText } from '@shared/bt-manage.ts'
 import { cn } from '@renderer/lib/utils.ts'
 import BtAddAnimeDialog from './BtAddAnimeDialog.vue'
+import CachedCover from '@renderer/components/CachedCover.vue'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiButton from '@renderer/components/ui/UiButton.vue'
 import UiCard from '@renderer/components/ui/UiCard.vue'
@@ -255,14 +255,7 @@ async function removeAnime(): Promise<void> {
           {{ t('common.back') }}
         </UiButton>
         <div class="flex h-11 w-8 shrink-0 items-center justify-center overflow-hidden rounded border bg-muted/40">
-          <img
-            v-if="anime.coverUrl"
-            :src="anime.coverUrl"
-            draggable="false"
-            class="h-full w-full select-none object-cover [-webkit-user-drag:none]"
-            @dragstart.prevent
-          />
-          <Film v-else class="h-4 w-4 text-muted-foreground/50" />
+          <CachedCover :src="anime.coverUrl" :alt="anime.title" icon-class="h-4 w-4" />
         </div>
         <div class="min-w-0">
           <div class="flex items-center gap-2">

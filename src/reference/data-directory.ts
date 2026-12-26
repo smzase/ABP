@@ -40,7 +40,8 @@ export class DataDirectory {
       throw new Error('DATA_DIR_NOT_EMPTY')
     }
     const names = fs.readdirSync(source).filter(name =>
-      name === 'config.json' || name === 'secrets.json' || name === 'pending-torrents' || /^config\.json\.broken-\d+\.json$/.test(name))
+      name === 'config.json' || name === 'secrets.json' || name === 'records.json' || name === 'bt-manage.json' ||
+      name === 'pending-torrents' || name === 'covers' || /^(config|secrets|records|bt-manage)\.json\.broken-\d+\.json$/.test(name))
     const files: Array<{ relative: string; hash: string }> = []
     const hash = (file: string): string => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
     const inspect = (relative: string): void => {

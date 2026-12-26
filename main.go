@@ -314,7 +314,8 @@ func main() {
 	desk := &Desktop{store: store, offline: os.Getenv("ABP_OFFLINE") == "1"}
 	network := &Network{offline: desk.offline}
 	pool := &Torrents{storage: store}
-	mygo.Bind(desk, store, network, pool, &Publisher{pool, network})
+	covers := newCovers(store, network)
+	mygo.Bind(desk, store, network, pool, covers, &Publisher{pool, network})
 	mygo.Intercept(desk.allow)
 	mygo.App.OnSecondInstance(func([]string, string) {
 		if desk.win != nil {

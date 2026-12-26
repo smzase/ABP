@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Film,
+  ImagePlus,
   Loader2,
   RefreshCw,
   Search,
@@ -16,6 +17,8 @@ import {
 import { useAppStore } from '@renderer/stores/app.ts'
 import { useBtManageStore } from '@renderer/stores/bt-manage.ts'
 import { genId, cn } from '@renderer/lib/utils.ts'
+import { resolveCoverSource } from '@renderer/lib/covers.ts'
+import CachedCover from '@renderer/components/CachedCover.vue'
 import { BT_MANAGE_SITES, type AnimeTemplate, type BgmSearchItem, type BtManagedAnime, type BtManageSite, type BtSiteScanOutcome, type BtTorrentItem } from '@shared/types.ts'
 import { isSiteManageScanReady, SITE_LABELS } from '@shared/sites.ts'
 import { groupTorrentsByEpisode } from '@shared/bt-manage.ts'
@@ -281,9 +284,19 @@ function toggleSelectAll(select: boolean): void {
   selectedKeys.value = select ? new Set(scannedTorrents.value.map(item => item.key)) : new Set()
 }
 
+async function pickLocalCover(): Promise<void> {
+  try {
+    const refUrl = await window.api.pickCover()
+    if (refUrl) coverUrl.value = refUrl
+  } catch {
+    // ignore picker error
+  }
+}
+
 function confirmAdd(): void {
   const now = Date.now()
   const chosen = scannedTorrents.value.filter(item => selectedKeys.value.has(item.key))
+  const nextCover = coverUrl.value.trim()
   const anime: BtManagedAnime = {
     id: genId(),
     groupId: groupId.value,
@@ -291,7 +304,7 @@ function confirmAdd(): void {
     bgmId: bgmId.value,
     mikanBangumiId: mikanBangumiId.value,
     title: title.value.trim(),
-    coverUrl: coverUrl.value.trim(),
+    coverUrl: nextCover,
     aliases: mergeAliases([title.value, ...aliases.value]),
     lastSyncedAt: now,
     siteErrors: { ...scannedSiteErrors.value },
@@ -300,6 +313,7 @@ function confirmAdd(): void {
     updatedAt: now
   }
   btManage.addAnime(anime)
+  if (nextCover) void resolveCoverSource(nextCover)
   open.value = false
   emit('saved', anime.id)
 }
@@ -307,14 +321,16 @@ function confirmAdd(): void {
 function saveEdit(refreshAfter = false): void {
   if (!props.editing || !title.value.trim() || !groupId.value) return
   const id = props.editing.id
+  const nextCover = coverUrl.value.trim()
   btManage.updateAnime(id, {
     title: title.value.trim(),
-    coverUrl: coverUrl.value.trim(),
+    coverUrl: nextCover,
     groupId: groupId.value,
     bgmId: bgmId.value,
     mikanBangumiId: mikanBangumiId.value,
     aliases: mergeAliases([title.value, ...aliases.value])
   })
+  if (nextCover) void resolveCoverSource(nextCover)
   open.value = false
   emit('saved', id)
   if (refreshAfter) void btManage.refreshAnime(id, { interactive: true })
@@ -427,8 +443,7 @@ function episodeTitle(key: string): string {
       <!-- 番剧配置表单 -->
       <div class="flex gap-4">
         <div class="flex h-36 w-24 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-muted/40">
-          <img v-if="coverUrl" :src="coverUrl" draggable="false" class="h-full w-full select-none object-cover [-webkit-user-drag:none]" @dragstart.prevent />
-          <Film v-else class="h-6 w-6 text-muted-foreground/50" />
+          <CachedCover :src="coverUrl" :alt="title" icon-class="h-6 w-6" />
         </div>
         <div class="flex min-w-0 flex-1 flex-col gap-3">
           <div class="grid gap-3 md:grid-cols-2">
@@ -447,7 +462,14 @@ function episodeTitle(key: string): string {
 
           <div class="flex flex-col gap-1.5">
             <UiLabel>{{ t('btManage.coverUrl') }}（{{ t('common.optional') }}）</UiLabel>
-            <UiInput v-model="coverUrl" :placeholder="t('btManage.coverUrlPlaceholder')" />
+            <div class="flex gap-2">
+              <UiInput v-model="coverUrl" class="flex-1" :placeholder="t('btManage.coverUrlPlaceholder')" />
+              <UiTooltip :content="t('records.pickLocalCover')">
+                <UiButton variant="outline" size="icon" class="h-9 w-9 shrink-0" @click="void pickLocalCover()">
+                  <ImagePlus class="h-4 w-4" />
+                </UiButton>
+              </UiTooltip>
+            </div>
           </div>
         </div>
       </div>

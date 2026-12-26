@@ -56,7 +56,7 @@ const Storage = {
 const events = Object.fromEntries(['pageUpdate', 'menuMessage'].map(name => [name, {
   on(callback) { callbacks[name] = callback }
 }]))
-const bindings = 'export const { Desktop, Network, Storage, events } = globalThis.mockWeb; export const Torrents = {}, Publisher = {}'
+const bindings = 'export const { Desktop, Network, Storage, events } = globalThis.mockWeb; export const Torrents = {}, Publisher = {}, Covers = {}'
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === '../mygo.ts') return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(bindings)}` }

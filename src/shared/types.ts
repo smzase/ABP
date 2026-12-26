@@ -197,6 +197,8 @@ export interface AnimeTemplate {
   bgmId: number | null
   /** Mikan 自有 Bangumi ID，与 bgm.tv subject id 无关。 */
   mikanBangumiId: number | null
+  /** 番剧封面地址或本地缓存引用（cover://...），选填可留空。 */
+  coverUrl?: string
   names: AnimeNames
   customTags: string[]
   /** 必选：发布用组（GroupAccount.id） */
@@ -238,6 +240,7 @@ export interface PublishRecord {
   status: 'ok' | 'deleted' | 'failed'
   message?: string
   mode: PublishMode
+  coverUrl?: string
   torrentFileName: string
   descriptionMd: string
   mikanBangumiId: number | null
@@ -586,4 +589,6 @@ export interface IpcChannels {
   'proxy:apply': (proxy: ProxySettings) => Promise<void>
   'proxy:testSite': (site: PublishSite) => Promise<SiteConnectionResult>
   'zhconvert:traditional': (text: string) => Promise<ApiResult<string>>
+  'cover:resolve': (source: string) => Promise<string>
+  'cover:pick': () => Promise<string>
 }

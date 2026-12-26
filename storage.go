@@ -206,7 +206,7 @@ func selectDataRoot(preferred, legacy string) (string, error) {
 		return preferred, nil
 	}
 	for _, root := range []string{preferred, legacy} {
-		for _, name := range []string{"data-location.json", "config.json", "secrets.json", "pending-torrents"} {
+		for _, name := range []string{"data-location.json", "config.json", "secrets.json", "records.json", "bt-manage.json", "pending-torrents", "covers"} {
 			if _, err := os.Lstat(filepath.Join(root, name)); err == nil {
 				return root, nil
 			} else if !errors.Is(err, fs.ErrNotExist) {
@@ -301,6 +301,32 @@ func inspectGroups(doc Document, secrets map[string]string) (map[string]string, 
 	return unmatched, valid
 }
 
+func (store *Storage) loadArrayFile(name string) ([]any, error) {
+	raw, err := store.read(name)
+	if err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		return []any{}, nil
+	}
+	var list []any
+	if json.Unmarshal(raw, &list) != nil || list == nil {
+		suffix := fmt.Sprintf(".broken-%d.json", time.Now().UnixNano())
+		if err := atomicWrite(filepath.Join(store.dir, name+suffix), raw); err != nil {
+			return nil, err
+		}
+		return []any{}, nil
+	}
+	return list, nil
+}
+
+func normalizeArray(value any) []any {
+	if list, ok := value.([]any); ok && list != nil {
+		return list
+	}
+	return []any{}
+}
+
 func (store *Storage) Load() (Document, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
@@ -332,6 +358,16 @@ func (store *Storage) Load() (Document, error) {
 			}
 		}
 	}
+	records, err := store.loadArrayFile("records.json")
+	if err != nil {
+		return nil, err
+	}
+	btManaged, err := store.loadArrayFile("bt-manage.json")
+	if err != nil {
+		return nil, err
+	}
+	doc["records"] = records
+	doc["btManagedAnimes"] = btManaged
 	store.unmatched = unmatched
 	transferSecrets(doc, values, false)
 	return doc, nil
@@ -347,23 +383,49 @@ func (store *Storage) Save(doc Document, target string) (string, error) {
 	if !valid {
 		return "", errors.New("无效的发布组配置")
 	}
+	records := normalizeArray(doc["records"])
+	btManaged := normalizeArray(doc["btManagedAnimes"])
+	configDoc := make(Document, len(doc))
+	for key, value := range doc {
+		if key == "records" || key == "btManagedAnimes" {
+			continue
+		}
+		configDoc[key] = value
+	}
 	secrets := map[string]string{}
 	for key, value := range unmatched {
 		secrets[key] = value
 	}
-	transferSecrets(doc, secrets, true)
+	transferSecrets(configDoc, secrets, true)
 	encrypted, err := sealSecrets(secrets)
 	if err != nil {
 		return "", err
 	}
-	config, err := json.MarshalIndent(doc, "", "  ")
+	config, err := json.MarshalIndent(configDoc, "", "  ")
 	if err != nil {
+		return "", err
+	}
+	recordsBytes, err := json.MarshalIndent(records, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	btBytes, err := json.MarshalIndent(btManaged, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(filepath.Join(store.dir, "covers"), 0700); err != nil {
 		return "", err
 	}
 	if err = atomicWrite(filepath.Join(store.dir, "secrets.json"), encrypted); err != nil {
 		return "", err
 	}
 	if err = atomicWrite(filepath.Join(store.dir, "config.json"), config); err != nil {
+		return "", err
+	}
+	if err = atomicWrite(filepath.Join(store.dir, "records.json"), recordsBytes); err != nil {
+		return "", err
+	}
+	if err = atomicWrite(filepath.Join(store.dir, "bt-manage.json"), btBytes); err != nil {
 		return "", err
 	}
 	store.unmatched = unmatched
@@ -395,7 +457,7 @@ func (store *Storage) PickDir(ctx context.Context) (string, error) {
 	return store.picked, err
 }
 
-var managed = regexp.MustCompile(`^(pending-torrents|(config|secrets)\.json(\.broken-\d+(\.json)?)?)$`)
+var managed = regexp.MustCompile(`^(pending-torrents|covers|(config|secrets|records|bt-manage)\.json(\.broken-\d+(\.json)?)?)$`)
 
 func containsPath(parent, child string) bool {
 	relative, err := filepath.Rel(parent, child)
