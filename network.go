@@ -93,7 +93,11 @@ func (network *Network) send(ctx context.Context, call request) (Reply, error) {
 	if call.timeout == 0 {
 		call.timeout = 90 * time.Second
 	}
-	req, err := http.NewRequestWithContext(ctx, call.method, call.address, bytes.NewReader(call.body))
+	var body io.Reader
+	if len(call.body) > 0 {
+		body = bytes.NewReader(call.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, call.method, call.address, body)
 	if err != nil {
 		return Reply{}, errors.New("无效的请求地址")
 	}

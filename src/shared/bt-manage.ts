@@ -117,6 +117,78 @@ export function matchesAnimeAliases(title: string, aliases: string[]): boolean {
   return false
 }
 
+/**
+ * 判断种子标题是否命中任一排除关键词（忽略大小写与简繁差异）：
+ * - 含标点/括号的关键词（如 `[sins]`、`01-12`）在繁简折叠后的原文上做精确子串匹配，避免误伤；
+ * - 纯 ASCII 字母数字词（如 `sins`、`720p`、`raw`）按词边界匹配；
+ * - 含中日文字符的词（如 `合集`、`繁日双语`）支持子串与归一化双向匹配。
+ */
+export function matchesExcludeKeywords(title: string, excludeKeywords: string[]): boolean {
+  if (!title || excludeKeywords.length === 0) return false
+  const rawFolded = foldToSimplified(title).normalize('NFKC').toLocaleLowerCase()
+  const normalizedTitle = normalizeBtMatchText(title)
+  for (const rawKeyword of excludeKeywords) {
+    const kw = foldToSimplified(rawKeyword).normalize('NFKC').toLocaleLowerCase().trim()
+    if (!kw) continue
+    if (/[^\p{Letter}\p{Number}\u3040-\u30ff\u3400-\u9fff\s]/u.test(kw)) {
+      if (rawFolded.includes(kw)) return true
+      continue
+    }
+    if (/^[a-z0-9 ]+$/i.test(kw)) {
+      const normalizedKw = kw.replace(/\s+/g, ' ').trim()
+      if (!normalizedKw) continue
+      const tokenPattern = new RegExp(`(?:^| )${escapeRegExp(normalizedKw)}(?:$| )`, 'i')
+      if (tokenPattern.test(normalizedTitle)) return true
+      continue
+    }
+    if (rawFolded.includes(kw)) return true
+    const normalizedKw = normalizeBtMatchText(kw)
+    if (normalizedKw && normalizedTitle.includes(normalizedKw)) return true
+  }
+  return false
+}
+
+/** 提取一条种子的所有稳定忽略标识（key / hash / site:remoteId），确保刷新时不再重新纳入。 */
+export function collectTorrentIgnoreTokens(torrent: BtTorrentItem): string[] {
+  const tokens = new Set<string>()
+  if (torrent.key.trim()) tokens.add(torrent.key.trim())
+  const hash = torrent.infoHash.trim().toLowerCase()
+  if (/^[\da-f]{40}$/.test(hash)) tokens.add(`hash:${hash}`)
+  const compact = compactBtTitleKey(torrent.title)
+  if (compact) tokens.add(`title:${compact}`)
+  for (const rel of Object.values(torrent.sites)) {
+    if (!rel) continue
+    const relHash = rel.infoHash.trim().toLowerCase()
+    if (/^[\da-f]{40}$/.test(relHash)) tokens.add(`hash:${relHash}`)
+    if (rel.remoteId.trim()) tokens.add(`site:${rel.site}:${rel.remoteId.trim()}`)
+  }
+  return [...tokens]
+}
+
+export function isReleaseIgnored(release: BtSiteRelease, ignoredKeys: ReadonlySet<string>): boolean {
+  if (ignoredKeys.size === 0) return false
+  const hash = release.infoHash.trim().toLowerCase()
+  if (hash && ignoredKeys.has(`hash:${hash}`)) return true
+  const remoteId = release.remoteId.trim()
+  if (remoteId && ignoredKeys.has(`site:${release.site}:${remoteId}`)) return true
+  const compact = compactBtTitleKey(release.title)
+  if (compact && ignoredKeys.has(`title:${compact}`)) return true
+  return false
+}
+
+export function isTorrentIgnored(torrent: BtTorrentItem, ignoredKeys: ReadonlySet<string>): boolean {
+  if (ignoredKeys.size === 0) return false
+  if (ignoredKeys.has(torrent.key)) return true
+  const hash = torrent.infoHash.trim().toLowerCase()
+  if (hash && ignoredKeys.has(`hash:${hash}`)) return true
+  const compact = compactBtTitleKey(torrent.title)
+  if (compact && ignoredKeys.has(`title:${compact}`)) return true
+  for (const rel of Object.values(torrent.sites)) {
+    if (rel && isReleaseIgnored(rel, ignoredKeys)) return true
+  }
+  return false
+}
+
 function isCjkChar(value: string): boolean {
   return /[\u3040-\u30ff\u3400-\u9fff]/.test(value)
 }
@@ -745,6 +817,39 @@ export function parseAcgripPublicPostsResponse(body: unknown, scope: 'team' | 'p
     })
   }
   return releases
+}
+
+/** 从 ACG.RIP 响应体中提取可读错误摘要（支持 JSON error.code/message 与 nginx HTML 错误页）。 */
+export function formatAcgripErrorDetail(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: string | { code?: unknown; message?: unknown }
+      message?: unknown
+    }
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      return parsed.error.trim().slice(0, 160)
+    }
+    if (parsed.error && typeof parsed.error === 'object') {
+      const code = typeof parsed.error.code === 'string' ? parsed.error.code.trim() : ''
+      const msg = typeof parsed.error.message === 'string' ? parsed.error.message.trim() : ''
+      if (code && msg && msg !== code) return `${code}: ${msg}`.slice(0, 160)
+      if (code) return code.slice(0, 160)
+      if (msg) return msg.slice(0, 160)
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      return parsed.message.trim().slice(0, 160)
+    }
+  } catch {
+    // non-JSON response (e.g. nginx 503 HTML page)
+  }
+  const titleMatch = trimmed.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  if (titleMatch) {
+    const title = decodeHtmlEntities(titleMatch[1]).replace(/\s+/g, ' ').trim()
+    if (title) return title.slice(0, 160)
+  }
+  return stripTags(trimmed).slice(0, 160)
 }
 
 // ---------- 跨站聚合、蜜柑繁转简联动与刷新合并 ----------

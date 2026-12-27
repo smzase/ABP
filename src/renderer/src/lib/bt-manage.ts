@@ -15,7 +15,11 @@ import { BT_MANAGE_SITES } from '@shared/types.ts'
 import { DMHY_ORIGINS } from '@shared/dmhy.ts'
 import { isSiteManageScanReady, normalizeAcgripApiBase, normalizeAcgripToken, SITE_URLS, siteManageDeleteError } from '@shared/sites.ts'
 import {
+  formatAcgripErrorDetail,
+  isReleaseIgnored,
+  isTorrentIgnored,
   matchesAnimeAliases,
+  matchesExcludeKeywords,
   mergeScannedTorrents,
   parseAcgnxDataHtml,
   parseAcgripMeResponse,
@@ -37,6 +41,8 @@ export interface ScanBtAnimeParams {
   group: GroupAccount
   title: string
   aliases: string[]
+  excludeKeywords?: string[]
+  ignoredTorrentKeys?: string[]
   bgmId: number | null
   existingTorrents?: BtTorrentItem[]
   rules: SubtitleDetectRule[]
@@ -623,7 +629,8 @@ async function scanAcgrip(
       return { site: 'acgrip', ok: false, releases: [], needsLogin: true, error: 'ACG.RIP API Token 无效，请在站点账号中检查' }
     }
     if (!ok(meReply)) {
-      return { site: 'acgrip', ok: false, releases: [], error: `ACG.RIP 身份查询失败（HTTP ${meReply.status}）` }
+      const detail = formatAcgripErrorDetail(meReply.text)
+      return { site: 'acgrip', ok: false, releases: [], error: `ACG.RIP 身份查询失败（HTTP ${meReply.status}${detail ? `：${detail}` : ''}）` }
     }
     let meBody: unknown
     try { meBody = JSON.parse(meReply.text) } catch {
@@ -720,9 +727,18 @@ async function scanAcgrip(
 export async function scanBtAnime(params: ScanBtAnimeParams): Promise<BtScanSummary> {
   const { group, title, bgmId, rules, interactive, onSiteProgress, onCookiesUpdated } = params
   const aliases = effectiveAliases(title, params.aliases)
+  const excludeKeywords = [...new Set((params.excludeKeywords ?? []).map(item => item.trim()).filter(Boolean))]
+  const ignoredKeys = new Set((params.ignoredTorrentKeys ?? []).map(item => item.trim()).filter(Boolean))
+  const keepRelease = (rel: BtSiteRelease): boolean =>
+    !matchesExcludeKeywords(rel.title, excludeKeywords) && !isReleaseIgnored(rel, ignoredKeys)
+  const filterOutcome = (outcome: BtSiteScanOutcome): BtSiteScanOutcome => {
+    if (!outcome.ok || outcome.skipped) return outcome
+    return { ...outcome, releases: outcome.releases.filter(keepRelease) }
+  }
   const report = (outcome: BtSiteScanOutcome) => {
-    onSiteProgress?.(outcome)
-    return outcome
+    const filtered = filterOutcome(outcome)
+    onSiteProgress?.(filtered)
+    return filtered
   }
 
   // 并行拉取 HTTP 站点 + 蜜柑全量列表；两个末日站串行跑 WebView 避免并发弹出验证窗口
@@ -749,16 +765,17 @@ export async function scanBtAnime(params: ScanBtAnimeParams): Promise<BtScanSumm
   }
 
   // 蜜柑：同时用繁简折叠别名匹配 + 跨站 infoHash 精确关联，兜底任意繁转简/日文汉字转换差异
-  const mikanOut: BtSiteScanOutcome = mikanRaw.ok && !mikanRaw.skipped
-    ? {
-        ...mikanRaw,
-        releases: mikanRaw.releases.filter(rel =>
-          (rel.infoHash && matchedHashes.has(rel.infoHash.toLowerCase()))
-          || matchesAnimeAliases(rel.title, aliases)
-        )
-      }
-    : mikanRaw
-  report(mikanOut)
+  const mikanOut: BtSiteScanOutcome = report(
+    mikanRaw.ok && !mikanRaw.skipped
+      ? {
+          ...mikanRaw,
+          releases: mikanRaw.releases.filter(rel =>
+            (rel.infoHash && matchedHashes.has(rel.infoHash.toLowerCase()))
+            || matchesAnimeAliases(rel.title, aliases)
+          )
+        }
+      : mikanRaw
+  )
 
   const outcomes: BtSiteScanOutcome[] = [anibtOut, mikanOut, nyaaOut, dmhyOut, acgnxOuts[0], acgnxOuts[1], bangumiOut, acgripOut]
   const scannedBySite: Partial<Record<BtManageSite, BtSiteRelease[]>> = {}
@@ -774,13 +791,23 @@ export async function scanBtAnime(params: ScanBtAnimeParams): Promise<BtScanSumm
     }
   }
 
+  const keepTorrent = (item: BtTorrentItem): boolean => {
+    if (isTorrentIgnored(item, ignoredKeys)) return false
+    if (matchesExcludeKeywords(item.title, excludeKeywords)) return false
+    for (const rel of Object.values(item.sites)) {
+      if (rel && matchesExcludeKeywords(rel.title, excludeKeywords)) return false
+    }
+    return true
+  }
+
+  const existingTorrents = (params.existingTorrents ?? []).filter(keepTorrent)
   const torrents = mergeScannedTorrents(
-    params.existingTorrents ?? [],
+    existingTorrents,
     scannedBySite,
     succeededSites,
     aliases,
     rules
-  )
+  ).filter(keepTorrent)
 
   return { outcomes, torrents, siteErrors }
 }
@@ -995,19 +1022,32 @@ async function deleteOnAcgrip(groupId: string, account: SiteAccountConfig, relea
     apiToken: normalizeAcgripToken(account.apiToken),
     apiUrl: normalizeAcgripApiBase(account.apiUrl)
   }
-  const reply = await Network.manageDelete(groupId, 'acgrip', auth, {
+  const target = {
     remoteId: release.remoteId,
     infoHash: release.infoHash,
     origin: '',
     scope: release.scope ?? '',
     token: '',
     fields: {}
-  })
+  }
+  // 官方文档说明 429 / 503 请稍后重试：自动退避重试最多 2 次
+  const retryDelays = [1000, 2000]
+  let reply = await Network.manageDelete(groupId, 'acgrip', auth, target)
+  for (const waitMs of retryDelays) {
+    if (reply.status !== 429 && reply.status !== 503) break
+    await delay(waitMs)
+    reply = await Network.manageDelete(groupId, 'acgrip', auth, target)
+  }
   if (reply.status === 204 || ok(reply)) return { site: 'acgrip', ok: true }
-  if (reply.status === 401) return { site: 'acgrip', ok: false, error: 'ACG.RIP API Token 无效，请在站点账号中检查' }
-  if (reply.status === 403) return { site: 'acgrip', ok: false, error: '无权限删除该 ACG.RIP 帖子' }
+  const detail = formatAcgripErrorDetail(reply.text)
+  const suffix = detail ? `：${detail}` : ''
+  if (reply.status === 401) return { site: 'acgrip', ok: false, error: `ACG.RIP API Token 无效，请在站点账号中检查${suffix}` }
+  if (reply.status === 403) return { site: 'acgrip', ok: false, error: `无权限删除该 ACG.RIP 帖子${suffix}` }
   if (reply.status === 404) return { site: 'acgrip', ok: false, error: 'ACG.RIP 未找到该帖子（可能已被删除）' }
-  return { site: 'acgrip', ok: false, error: `ACG.RIP 删除失败（HTTP ${reply.status}）` }
+  if (reply.status === 412) return { site: 'acgrip', ok: false, error: `ACG.RIP 帖子版本冲突，请刷新后重试${suffix}` }
+  if (reply.status === 429) return { site: 'acgrip', ok: false, error: `ACG.RIP 请求过于频繁（HTTP 429${suffix}），请稍后重试` }
+  if (reply.status === 503) return { site: 'acgrip', ok: false, error: `ACG.RIP 服务端暂时不可用（HTTP 503${suffix}），请稍后重试` }
+  return { site: 'acgrip', ok: false, error: `ACG.RIP 删除失败（HTTP ${reply.status}${suffix}）` }
 }
 
 export async function deleteBtSiteRelease(

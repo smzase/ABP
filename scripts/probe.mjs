@@ -182,7 +182,7 @@ async function run() {
     if (route === 'bt-manage') {
       await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage home')
       await evaluate(`document.querySelector('[data-probe="bt-add-anime"]').click()`)
-      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-add-config"]')`), 'bt-manage add dialog')
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-add-config"]') && !!document.querySelector('[data-probe="bt-anime-excludes"]')`), 'bt-manage add dialog')
       await evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`)
       await waitFor(() => evaluate(`!document.querySelector('[data-probe="bt-add-config"]')`), 'bt-manage add dialog closed')
       await evaluate(`(() => {
@@ -197,6 +197,8 @@ async function run() {
           title: 'Probe Anime',
           coverUrl: '',
           aliases: ['Probe Anime'],
+          excludeKeywords: [],
+          ignoredTorrentKeys: [],
           lastSyncedAt: Date.now(),
           siteErrors: {},
           torrents: [{
@@ -236,6 +238,14 @@ async function run() {
         const el = document.querySelector('[data-probe="bt-episode-checkbox"]')
         return el && el.getAttribute('role') === 'checkbox' && el.getAttribute('data-state') === 'checked' && el.getAttribute('aria-checked') === 'true' && getComputedStyle(el).color === 'rgb(255, 255, 255)'
       })()`), 'bt-manage episode checkbox')
+      await evaluate(`document.querySelector('[data-probe="bt-ignore-torrent"]').click()`)
+      await waitFor(() => evaluate(`document.querySelectorAll('[role="alertdialog"] button').length === 2`), 'bt-manage ignore torrent confirm')
+      await evaluate(`document.querySelectorAll('[role="alertdialog"] button')[1].click()`)
+      await waitFor(() => evaluate(`(() => {
+        const app = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('app')
+        const a = app.data.btManagedAnimes.find(item => item.id === 'probe-anime')
+        return !!a && a.torrents.length === 0 && a.ignoredTorrentKeys.includes('hash:' + 'a'.repeat(40))
+      })()`), 'bt-manage ignore torrent recorded')
       await evaluate(`document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('btManage').removeAnime('probe-anime')`)
       await waitFor(() => evaluate(`location.hash === '#/bt-manage' && !!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage back home')
       // Verify seeding + clearing cookies (including dot-domain CF-style cookie) on dedicated AcgnX session.

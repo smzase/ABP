@@ -417,6 +417,8 @@ export function sanitizeAppData(raw: unknown): AppData {
         title: str(item.title),
         coverUrl: str(item.coverUrl),
         aliases: [...new Set(strArr(item.aliases).map(alias => alias.trim()).filter(Boolean))],
+        excludeKeywords: [...new Set(strArr(item.excludeKeywords).map(word => word.trim()).filter(Boolean))],
+        ignoredTorrentKeys: [...new Set(strArr(item.ignoredTorrentKeys).map(key => key.trim()).filter(Boolean))],
         lastSyncedAt: num(item.lastSyncedAt),
         siteErrors,
         torrents,

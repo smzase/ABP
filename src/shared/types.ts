@@ -291,6 +291,10 @@ export interface BtManagedAnime {
   title: string
   coverUrl: string
   aliases: string[]
+  /** 排除关键词：标题命中任一关键词的种子不纳入扫描与刷新（忽略大小写与简繁差异） */
+  excludeKeywords: string[]
+  /** 已忽略/移出列表的种子标识（key / hash:<hex> / site:<site>:<remoteId>），刷新时不再重新纳入 */
+  ignoredTorrentKeys: string[]
   lastSyncedAt: number | null
   siteErrors: Partial<Record<BtManageSite, string>>
   torrents: BtTorrentItem[]

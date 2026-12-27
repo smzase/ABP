@@ -21,7 +21,7 @@ import { resolveCoverSource } from '@renderer/lib/covers.ts'
 import CachedCover from '@renderer/components/CachedCover.vue'
 import { BT_MANAGE_SITES, type AnimeTemplate, type BgmSearchItem, type BtManagedAnime, type BtManageSite, type BtSiteScanOutcome, type BtTorrentItem } from '@shared/types.ts'
 import { isSiteManageScanReady, SITE_LABELS } from '@shared/sites.ts'
-import { groupTorrentsByEpisode } from '@shared/bt-manage.ts'
+import { collectTorrentIgnoreTokens, groupTorrentsByEpisode } from '@shared/bt-manage.ts'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiButton from '@renderer/components/ui/UiButton.vue'
 import UiCheckbox from '@renderer/components/ui/UiCheckbox.vue'
@@ -65,6 +65,7 @@ const bgmId = ref<number | null>(null)
 const mikanBangumiId = ref<number | null>(null)
 const animeTemplateId = ref<string | null>(null)
 const aliases = ref<string[]>([])
+const excludeKeywords = ref<string[]>([])
 
 // 扫描预览状态
 const scanning = ref(false)
@@ -111,6 +112,7 @@ function resetState(): void {
     mikanBangumiId.value = props.editing.mikanBangumiId
     animeTemplateId.value = props.editing.animeTemplateId
     aliases.value = [...props.editing.aliases]
+    excludeKeywords.value = [...props.editing.excludeKeywords]
   } else {
     title.value = ''
     coverUrl.value = ''
@@ -119,6 +121,7 @@ function resetState(): void {
     mikanBangumiId.value = null
     animeTemplateId.value = null
     aliases.value = []
+    excludeKeywords.value = []
   }
 }
 
@@ -239,6 +242,7 @@ async function startScan(): Promise<void> {
       groupId: groupId.value,
       title: title.value.trim(),
       aliases: mergeAliases([title.value, ...aliases.value]),
+      excludeKeywords: mergeAliases(excludeKeywords.value),
       bgmId: bgmId.value,
       onSiteProgress: outcome => {
         siteProgress.value = { ...siteProgress.value, [outcome.site]: outcome }
@@ -297,6 +301,8 @@ async function pickLocalCover(): Promise<void> {
 function confirmAdd(): void {
   const now = Date.now()
   const chosen = scannedTorrents.value.filter(item => selectedKeys.value.has(item.key))
+  const unchecked = scannedTorrents.value.filter(item => !selectedKeys.value.has(item.key))
+  const ignoredTorrentKeys = [...new Set(unchecked.flatMap(collectTorrentIgnoreTokens))]
   const nextCover = coverUrl.value.trim()
   const anime: BtManagedAnime = {
     id: genId(),
@@ -307,6 +313,8 @@ function confirmAdd(): void {
     title: title.value.trim(),
     coverUrl: nextCover,
     aliases: mergeAliases([title.value, ...aliases.value]),
+    excludeKeywords: mergeAliases(excludeKeywords.value),
+    ignoredTorrentKeys,
     lastSyncedAt: now,
     siteErrors: { ...scannedSiteErrors.value },
     torrents: chosen,
@@ -329,7 +337,8 @@ function saveEdit(refreshAfter = false): void {
     groupId: groupId.value,
     bgmId: bgmId.value,
     mikanBangumiId: mikanBangumiId.value,
-    aliases: mergeAliases([title.value, ...aliases.value])
+    aliases: mergeAliases([title.value, ...aliases.value]),
+    excludeKeywords: mergeAliases(excludeKeywords.value)
   })
   if (nextCover) void resolveCoverSource(nextCover)
   open.value = false
@@ -479,6 +488,28 @@ function episodeTitle(key: string): string {
         <UiLabel>{{ t('btManage.aliases') }}</UiLabel>
         <UiTagInput v-model="aliases" data-probe="bt-anime-aliases" :placeholder="t('btManage.aliasesPlaceholder')" />
         <p class="text-xs text-muted-foreground">{{ t('btManage.aliasesHint') }}</p>
+      </div>
+
+      <div class="flex min-w-0 flex-col gap-1.5">
+        <UiLabel>{{ t('btManage.excludeKeywords') }}（{{ t('common.optional') }}）</UiLabel>
+        <UiTagInput v-model="excludeKeywords" data-probe="bt-anime-excludes" :placeholder="t('btManage.excludeKeywordsPlaceholder')" />
+        <p class="text-xs text-muted-foreground">{{ t('btManage.excludeKeywordsHint') }}</p>
+      </div>
+
+      <div
+        v-if="isEditMode && editing && editing.ignoredTorrentKeys.length > 0"
+        class="flex items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs"
+      >
+        <span class="text-muted-foreground">{{ t('btManage.ignoredTorrentsNote') }}</span>
+        <UiButton
+          variant="outline"
+          size="sm"
+          class="shrink-0"
+          data-probe="bt-clear-ignored"
+          @click="btManage.clearIgnoredTorrents(editing.id)"
+        >
+          {{ t('btManage.clearIgnoredTorrents') }}
+        </UiButton>
       </div>
 
       <!-- 当前发布组已配置的可扫描站点概览 -->

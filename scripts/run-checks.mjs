@@ -79,10 +79,15 @@ import { addTorrent, getTorrent, removeTorrent } from '../src/reference/torrents
 import { publishSitesSerially } from '../src/shared/local-publish.ts'
 import { foldToSimplified } from '../src/shared/ts-fold.ts'
 import {
+  collectTorrentIgnoreTokens,
   compactBtTitleKey,
   extractEpisodeKey,
+  formatAcgripErrorDetail,
   groupTorrentsByEpisode,
+  isReleaseIgnored,
+  isTorrentIgnored,
   matchesAnimeAliases,
+  matchesExcludeKeywords,
   mergeScannedTorrents,
   parseAcgnxDataHtml,
   parseAcgripMeResponse,
@@ -1445,6 +1450,10 @@ ok('各 BT 站点列表与确认表单解析（AniBT / Mikan / Nyaa / DMHY / Ban
   assert.equal(acgripPosts[0].remoteId, '370329')
   assert.equal(acgripPosts[0].infoHash, hash)
   assert.equal(acgripPosts[0].url, 'https://acg.rip/t/370329')
+  assert.equal(formatAcgripErrorDetail('{"error":{"code":"service_unavailable"}}'), 'service_unavailable')
+  assert.equal(formatAcgripErrorDetail('{"error":{"code":"team_forbidden","message":"no permission"}}'), 'team_forbidden: no permission')
+  assert.equal(formatAcgripErrorDetail('<html><head><title>503 Service Temporarily Unavailable</title></head><body><h1>503</h1></body></html>'), '503 Service Temporarily Unavailable')
+  assert.equal(formatAcgripErrorDetail(''), '')
 })
 
 ok('跨站聚合按 infoHash 与繁简折叠归并同一资源，保留原繁体标题且不误清失败站点', () => {
@@ -1493,6 +1502,39 @@ ok('跨站聚合按 infoHash 与繁简折叠归并同一资源，保留原繁体
   assert.equal(refreshedSimp?.sites.mikan?.status, 'deleted')
 })
 
+ok('排除关键词与手动忽略种子记录在繁简/多站场景下保持稳定过滤', () => {
+  const sinsSimp = '[sins][重启人生的千金小姐正在攻略龙帝陛下][Yarinaoshi Reijou wa Ryuutei Heika wo Kouryakuchuu][01-12 合集][WebRip][1080P][AVC 8bit][简日双语]'
+  const sinsTrad = '[sins][重啟人生的千金小姐正在攻略龍帝陛下][Yarinaoshi Reijou wa Ryuutei Heika wo Kouryakuchuu][01-12 合集][WebRip][1080P][AVC 8bit][繁日雙語]'
+  const ownRelease = '[三明治摆烂组] 重生大小姐正在攻略龙帝殿下 / Yarinaoshi Reijou wa Ryuutei Heika wo Kouryakuchuu - 01 - [简体内封][H265-10bit 1080P][V2]'
+  assert.equal(matchesExcludeKeywords(sinsSimp, ['[sins]']), true)
+  assert.equal(matchesExcludeKeywords(sinsTrad, ['[SINS]']), true)
+  assert.equal(matchesExcludeKeywords(ownRelease, ['[sins]']), false)
+  assert.equal(matchesExcludeKeywords('[三明治摆烂组] Assassins Pride - 01', ['[sins]', 'sins']), false)
+  assert.equal(matchesExcludeKeywords(sinsSimp, ['sins']), true)
+  assert.equal(matchesExcludeKeywords(sinsTrad, ['繁日双语']), true)
+  assert.equal(matchesExcludeKeywords(sinsSimp, ['01-12']), true)
+  assert.equal(matchesExcludeKeywords(ownRelease, ['合集', '01-12']), false)
+
+  const hash = 'b'.repeat(40)
+  const item = {
+    key: `hash:${hash}`,
+    title: sinsTrad,
+    infoHash: hash,
+    episodeKey: '01-12',
+    sizeText: '3.2 GiB',
+    publishedAt: 1700000000000,
+    sites: {
+      nyaa: { site: 'nyaa', remoteId: '2100001', infoHash: hash, title: sinsTrad, url: 'https://nyaa.si/view/2100001', sizeText: '3.2 GiB', publishedAt: 1700000000000, status: 'active' }
+    }
+  }
+  const tokens = collectTorrentIgnoreTokens(item)
+  const ignoredSet = new Set(tokens)
+  assert.equal(isTorrentIgnored(item, ignoredSet), true)
+  assert.equal(isReleaseIgnored({ site: 'nyaa', remoteId: '2100001', infoHash: '', title: sinsTrad, url: '', sizeText: '', publishedAt: null, status: 'active' }, ignoredSet), true)
+  assert.equal(isReleaseIgnored({ site: 'mikan', remoteId: hash, infoHash: hash, title: sinsSimp, url: '', sizeText: '', publishedAt: null, status: 'active' }, ignoredSet), true)
+  assert.equal(isReleaseIgnored({ site: 'acgrip', remoteId: '318346', infoHash: 'c'.repeat(40), title: ownRelease, url: '', sizeText: '', publishedAt: null, status: 'active' }, ignoredSet), false)
+})
+
 ok('BT发布管理配置与自动刷新间隔清洗兼容旧文档与异常值', () => {
   assert.equal(sanitizeAppData({}).settings.btManageAutoRefreshMinutes, 60)
   assert.equal(sanitizeAppData({ settings: { btManageAutoRefreshMinutes: 0 } }).settings.btManageAutoRefreshMinutes, 0)
@@ -1503,6 +1545,8 @@ ok('BT发布管理配置与自动刷新间隔清洗兼容旧文档与异常值',
       groupId: 'g1',
       title: '测试番剧',
       aliases: ['测试番剧', ' 测试番剧 ', ''],
+      excludeKeywords: [' [sins] ', '[sins]', ''],
+      ignoredTorrentKeys: ['hash:' + 'b'.repeat(40), 'hash:' + 'b'.repeat(40), ''],
       torrents: [{
         key: 'hash:' + 'a'.repeat(40),
         infoHash: 'A'.repeat(40),
@@ -1518,6 +1562,10 @@ ok('BT发布管理配置与自动刷新间隔清洗兼容旧文档与异常值',
   })
   assert.equal(clean.btManagedAnimes.length, 1)
   assert.deepEqual(clean.btManagedAnimes[0].aliases, ['测试番剧'])
+  assert.deepEqual(clean.btManagedAnimes[0].excludeKeywords, ['[sins]'])
+  assert.deepEqual(clean.btManagedAnimes[0].ignoredTorrentKeys, ['hash:' + 'b'.repeat(40)])
+  assert.deepEqual(sanitizeAppData({ btManagedAnimes: [{ id: 'legacy', groupId: 'g1', title: 'Legacy' }] }).btManagedAnimes[0].excludeKeywords, [])
+  assert.deepEqual(sanitizeAppData({ btManagedAnimes: [{ id: 'legacy', groupId: 'g1', title: 'Legacy' }] }).btManagedAnimes[0].ignoredTorrentKeys, [])
   assert.equal(clean.btManagedAnimes[0].torrents[0].sites.mikan?.infoHash, 'a'.repeat(40))
   assert.equal(clean.btManagedAnimes[0].torrents[0].sites.acgrip?.remoteId, '370329')
   assert.equal('unknownSite' in clean.btManagedAnimes[0].torrents[0].sites, false)

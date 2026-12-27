@@ -9,6 +9,7 @@ import {
   Copy,
   Eraser,
   ExternalLink,
+  EyeOff,
   Loader2,
   Pencil,
   RefreshCw,
@@ -110,8 +111,12 @@ const activeTotal = computed(() =>
   (anime.value?.torrents ?? []).filter(item => activeSitesOf(item).length > 0).length
 )
 
+const selectedTorrents = computed(() =>
+  filteredTorrents.value.filter(item => selectedKeys.value.has(item.key))
+)
+
 const selectedActiveTorrents = computed(() =>
-  filteredTorrents.value.filter(item => selectedKeys.value.has(item.key) && activeSitesOf(item).length > 0)
+  selectedTorrents.value.filter(item => activeSitesOf(item).length > 0)
 )
 
 function siteDeleteDisabledReason(site: BtManageSite): string {
@@ -130,12 +135,12 @@ function toggleKey(key: string): void {
   selectedKeys.value = next
 }
 
-function activeKeysInEpisode(torrents: BtTorrentItem[]): string[] {
-  return torrents.filter(item => activeSitesOf(item).length > 0).map(item => item.key)
+function keysInEpisode(torrents: BtTorrentItem[]): string[] {
+  return torrents.map(item => item.key)
 }
 
 function episodeCheckState(torrents: BtTorrentItem[]): 'all' | 'some' | 'none' {
-  const keys = activeKeysInEpisode(torrents)
+  const keys = keysInEpisode(torrents)
   if (keys.length === 0) return 'none'
   let checked = 0
   for (const key of keys) {
@@ -146,7 +151,7 @@ function episodeCheckState(torrents: BtTorrentItem[]): 'all' | 'some' | 'none' {
 }
 
 function toggleEpisode(torrents: BtTorrentItem[]): void {
-  const keys = activeKeysInEpisode(torrents)
+  const keys = keysInEpisode(torrents)
   if (keys.length === 0) return
   const next = new Set(selectedKeys.value)
   if (episodeCheckState(torrents) === 'all') {
@@ -231,6 +236,34 @@ async function deleteBatchSelected(): Promise<void> {
   } finally {
     batchDeleting.value = false
   }
+}
+
+async function ignoreSingleTorrent(torrent: BtTorrentItem): Promise<void> {
+  const ok = await confirm({
+    title: t('btManage.ignoreTorrentConfirmTitle'),
+    description: t('btManage.ignoreTorrentConfirmDesc', { title: torrent.title }),
+    confirmText: t('btManage.ignoreTorrent')
+  })
+  if (!ok) return
+  btManage.ignoreTorrents(props.animeId, [torrent.key])
+  if (selectedKeys.value.has(torrent.key)) {
+    const next = new Set(selectedKeys.value)
+    next.delete(torrent.key)
+    selectedKeys.value = next
+  }
+}
+
+async function ignoreBatchSelected(): Promise<void> {
+  const targets = selectedTorrents.value
+  if (!targets.length || batchDeleting.value) return
+  const ok = await confirm({
+    title: t('btManage.ignoreBatchConfirmTitle', { count: targets.length }),
+    description: t('btManage.ignoreBatchConfirmDesc', { count: targets.length }),
+    confirmText: t('btManage.ignoreTorrent')
+  })
+  if (!ok) return
+  btManage.ignoreTorrents(props.animeId, targets.map(item => item.key))
+  selectedKeys.value = new Set()
 }
 
 async function removeAnime(): Promise<void> {
@@ -348,9 +381,13 @@ async function removeAnime(): Promise<void> {
           <UiCheckbox v-model="showDeleted" />
           {{ t('btManage.showDeleted') }}
         </label>
-        <div v-if="selectedActiveTorrents.length > 0" class="ml-auto flex items-center gap-2">
-          <span class="text-xs text-muted-foreground">{{ t('btManage.selectedCount', { count: selectedActiveTorrents.length }) }}</span>
-          <UiButton variant="destructive" size="sm" :disabled="batchDeleting" @click="void deleteBatchSelected()">
+        <div v-if="selectedTorrents.length > 0" class="ml-auto flex items-center gap-2">
+          <span class="text-xs text-muted-foreground">{{ t('btManage.selectedCount', { count: selectedTorrents.length }) }}</span>
+          <UiButton variant="outline" size="sm" data-probe="bt-batch-ignore" :disabled="batchDeleting" @click="void ignoreBatchSelected()">
+            <EyeOff class="h-3.5 w-3.5" />
+            {{ t('btManage.ignoreSelected') }}
+          </UiButton>
+          <UiButton v-if="selectedActiveTorrents.length > 0" variant="destructive" size="sm" :disabled="batchDeleting" @click="void deleteBatchSelected()">
             <Loader2 v-if="batchDeleting" class="h-3.5 w-3.5 animate-spin" />
             <Trash2 v-else class="h-3.5 w-3.5" />
             {{ t('btManage.deleteSelectedAllSites') }}
@@ -377,7 +414,7 @@ async function removeAnime(): Promise<void> {
           <UiCheckbox
             class="ml-1"
             data-probe="bt-episode-checkbox"
-            :disabled="activeKeysInEpisode(ep.torrents).length === 0"
+            :disabled="keysInEpisode(ep.torrents).length === 0"
             :model-value="episodeCheckState(ep.torrents) === 'all' ? true : episodeCheckState(ep.torrents) === 'some' ? 'indeterminate' : false"
             @update:model-value="toggleEpisode(ep.torrents)"
           />
@@ -397,7 +434,6 @@ async function removeAnime(): Promise<void> {
             <div class="flex items-start gap-3">
               <UiCheckbox
                 class="mt-1"
-                :disabled="activeSitesOf(torrent).length === 0"
                 :model-value="selectedKeys.has(torrent.key)"
                 @update:model-value="toggleKey(torrent.key)"
               />
@@ -485,8 +521,8 @@ async function removeAnime(): Promise<void> {
                 </div>
               </div>
 
-              <!-- 删除全部站点按钮 -->
-              <div class="shrink-0">
+              <!-- 删除全部站点与本地移出列表按钮 -->
+              <div class="flex shrink-0 items-center gap-1.5">
                 <UiButton
                   v-if="activeSitesOf(torrent).length > 0"
                   variant="destructive"
@@ -500,6 +536,19 @@ async function removeAnime(): Promise<void> {
                   {{ t('btManage.deleteAllSites', { count: deletableActiveSitesOf(torrent).length }) }}
                 </UiButton>
                 <UiBadge v-else variant="secondary">{{ t('records.deleted') }}</UiBadge>
+                <UiTooltip :content="t('btManage.ignoreTorrentHint')">
+                  <UiButton
+                    variant="ghost"
+                    size="icon"
+                    class="h-7 w-7 text-muted-foreground hover:text-foreground"
+                    data-probe="bt-ignore-torrent"
+                    :disabled="btManage.isDeleting(anime.id, torrent.key) || batchDeleting"
+                    :aria-label="t('btManage.ignoreTorrent')"
+                    @click="void ignoreSingleTorrent(torrent)"
+                  >
+                    <EyeOff class="h-3.5 w-3.5" />
+                  </UiButton>
+                </UiTooltip>
               </div>
             </div>
           </UiCard>
