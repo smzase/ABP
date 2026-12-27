@@ -17,6 +17,7 @@ import {
   Languages
 } from '@lucide/vue'
 import { useAppStore } from '@renderer/stores/app.ts'
+import { useBtManageStore } from '@renderer/stores/bt-manage.ts'
 import UiTooltip from '@renderer/components/ui/UiTooltip.vue'
 import UiPopover from '@renderer/components/ui/UiPopover.vue'
 import SidebarMenuContent from './SidebarMenuContent.vue'
@@ -31,6 +32,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const app = useAppStore()
+const btManage = useBtManageStore()
 
 const collapsed = computed(() => app.data.settings.sidebarCollapsed)
 const isAnibtMode = computed(() => app.data.settings.publishMode === 'anibt')
@@ -64,7 +66,11 @@ function isActive(name: string): boolean {
 
 function navigate(name: string): void {
   if (name === 'anibt-dashboard' && route.name === name) app.pendingDashboardDestination = 'home'
-  else {
+  else if (name === 'bt-manage') {
+    app.pendingDashboardDestination = null
+    btManage.selectedAnimeId = null
+    void router.push({ name: 'bt-manage', params: { animeId: '' } })
+  } else {
     app.pendingDashboardDestination = null
     void router.push({ name })
   }
@@ -104,6 +110,7 @@ function menuAction(action: DashboardMenuAction): void {
               ? 'bg-primary/15 font-medium text-primary'
               : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
           ]"
+          :data-probe="'nav-' + item.name"
           @click="navigate(item.name)"
         >
           <component :is="item.icon" class="h-4.5 w-4.5 shrink-0" style="width: 18px; height: 18px" />

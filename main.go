@@ -78,6 +78,7 @@ var MenuPhase = mygo.NewEvent[Document]("menuPhase")
 var MenuMessage = mygo.NewEvent[Document]("menuMessage")
 var Closing = mygo.NewEvent[bool]("closing")
 var Dropped = mygo.NewEvent[Drop]("dropped")
+var NavHistory = mygo.NewEvent[string]("navHistory")
 
 type Drop struct {
 	X     int       `json:"x"`
@@ -85,7 +86,29 @@ type Drop struct {
 	Files []Torrent `json:"files"`
 }
 
+func (desk *Desktop) emitNav(dir string) {
+	if desk.main == nil {
+		return
+	}
+	if layer := desk.layers["login"]; layer != nil && layer.visible.Peek() {
+		return
+	}
+	if layer := desk.layers["dashboard"]; layer != nil && layer.visible.Peek() {
+		if view := layer.view.Peek(); view != nil {
+			if dir == "back" && view.Page().CanGoBack() {
+				view.Page().GoBack()
+			} else if dir == "forward" && view.Page().CanGoForward() {
+				view.Page().GoForward()
+			}
+		}
+		return
+	}
+	NavHistory.EmitPage(desk.main.Page(), dir)
+}
+
 func (desk *Desktop) render() {
+	ui.Shortcut(0, ui.KeyBack, func() { desk.emitNav("back") })
+	ui.Shortcut(0, ui.KeyForward, func() { desk.emitNav("forward") })
 	ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		ui.Dynamic(func() {
 			if app := desk.content.Get(); app != nil {

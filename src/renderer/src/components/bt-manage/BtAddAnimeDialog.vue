@@ -24,6 +24,7 @@ import { isSiteManageScanReady, SITE_LABELS } from '@shared/sites.ts'
 import { groupTorrentsByEpisode } from '@shared/bt-manage.ts'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiButton from '@renderer/components/ui/UiButton.vue'
+import UiCheckbox from '@renderer/components/ui/UiCheckbox.vue'
 import UiDialog from '@renderer/components/ui/UiDialog.vue'
 import UiInput from '@renderer/components/ui/UiInput.vue'
 import UiLabel from '@renderer/components/ui/UiLabel.vue'
@@ -567,12 +568,9 @@ function episodeTitle(key: string): string {
         <div v-else class="divide-y">
           <div v-for="ep in previewEpisodes" :key="ep.episodeKey || '_unknown'" class="p-2.5">
             <label class="mb-1.5 flex w-fit cursor-pointer items-center gap-2 text-xs font-semibold text-muted-foreground">
-              <input
-                type="checkbox"
-                class="h-3.5 w-3.5 shrink-0 accent-primary"
-                :checked="previewEpisodeState(ep.torrents) === 'all'"
-                :indeterminate="previewEpisodeState(ep.torrents) === 'some'"
-                @change="togglePreviewEpisode(ep.torrents)"
+              <UiCheckbox
+                :model-value="previewEpisodeState(ep.torrents) === 'all' ? true : previewEpisodeState(ep.torrents) === 'some' ? 'indeterminate' : false"
+                @update:model-value="togglePreviewEpisode(ep.torrents)"
               />
               <span>{{ episodeTitle(ep.episodeKey) }}</span>
               <span class="font-normal">({{ ep.torrents.length }})</span>
@@ -583,11 +581,10 @@ function episodeTitle(key: string): string {
                 :key="item.key"
                 class="flex cursor-pointer items-start gap-2.5 rounded-md border px-2.5 py-2 hover:bg-accent/40"
               >
-                <input
-                  type="checkbox"
-                  class="mt-0.5 h-4 w-4 shrink-0 accent-primary"
-                  :checked="selectedKeys.has(item.key)"
-                  @change="toggleTorrentKey(item.key)"
+                <UiCheckbox
+                  class="mt-0.5"
+                  :model-value="selectedKeys.has(item.key)"
+                  @update:model-value="toggleTorrentKey(item.key)"
                 />
                 <div class="min-w-0 flex-1">
                   <div class="text-xs leading-snug break-all">{{ item.title }}</div>

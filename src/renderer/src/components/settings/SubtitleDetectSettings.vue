@@ -480,7 +480,7 @@ function undoDelete(): void {
           v-model="testName"
           data-probe="subtitle-test-input"
           :placeholder="t('settings.testPlaceholder')"
-          class="pr-8 font-mono text-[13px]"
+          class="pr-8 text-[13px]"
         />
         <button
           v-if="testName"
@@ -506,7 +506,6 @@ function undoDelete(): void {
               v-for="lang in testResult.languages"
               :key="lang"
               variant="default"
-              class="font-mono"
             >
               {{ lang }}
             </UiBadge>
@@ -557,11 +556,11 @@ function undoDelete(): void {
                 :class="entry.isTypeWinner && 'border-primary/50'"
                 @click="openEdit(entry.rule)"
               >
-                <span class="font-mono font-medium text-foreground">{{ entry.rule.word }}</span>
+                <span class="font-medium text-foreground">{{ entry.rule.word }}</span>
                 <ArrowRight class="h-3 w-3 text-muted-foreground" />
                 <span
                   v-if="entry.rule.langs.length > 0"
-                  class="font-mono text-[11px] text-muted-foreground"
+                  class="text-[11px] text-muted-foreground"
                 >
                   {{ sortLanguages(entry.rule.langs).join('&') }}
                 </span>
@@ -727,15 +726,15 @@ function undoDelete(): void {
             class="flex cursor-pointer items-center justify-between gap-2 rounded-md border bg-muted/25 px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-accent/40"
             @click="toggleGroup(block.groupKey)"
           >
-            <div class="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                <ChevronDown
-                  class="h-3.5 w-3.5 text-muted-foreground transition-transform duration-150"
-                  :class="collapsedGroups[block.groupKey] && '-rotate-90'"
-                />
-                {{ block.title }}
-              </span>
-              <span class="text-xs text-muted-foreground">{{ block.desc }}</span>
+            <div class="flex min-w-0 items-center gap-1.5">
+              <ChevronDown
+                class="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                :class="collapsedGroups[block.groupKey] && '-rotate-90'"
+              />
+              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span class="text-xs font-semibold leading-4 text-foreground">{{ block.title }}</span>
+                <span class="text-xs leading-4 text-muted-foreground">{{ block.desc }}</span>
+              </div>
             </div>
             <UiBadge variant="secondary" class="shrink-0">{{ block.items.length }}</UiBadge>
           </button>
@@ -757,7 +756,7 @@ function undoDelete(): void {
               >
                 <div class="flex min-w-0 items-center gap-1.5">
                   <span
-                    class="truncate font-mono text-[13px] font-medium text-foreground"
+                    class="truncate text-[13px] font-medium text-foreground"
                     :title="rule.word"
                   >
                     {{ rule.word }}
@@ -775,7 +774,7 @@ function undoDelete(): void {
                   <span
                     v-for="lang in sortLanguages(rule.langs)"
                     :key="lang"
-                    class="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] font-medium text-secondary-foreground"
+                    class="rounded bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
                     :title="langTooltip(lang)"
                   >
                     {{ lang }}

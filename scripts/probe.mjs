@@ -216,14 +216,43 @@ async function run() {
       })()`)
       await waitFor(() => evaluate(`!!document.querySelector('[data-bt-anime-id="probe-anime"]')`), 'bt-manage cover card')
       await evaluate(`document.querySelector('[data-bt-anime-id="probe-anime"]').click()`)
-      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-anime-detail"]') && !!document.querySelector('[data-site-chip="mikan"]') && !!document.querySelector('[data-probe="bt-episode-checkbox"]')`), 'bt-manage detail view')
+      await waitFor(() => evaluate(`location.hash === '#/bt-manage/probe-anime' && !!document.querySelector('[data-probe="bt-anime-detail"]') && !!document.querySelector('[data-site-chip="mikan"]') && !!document.querySelector('[data-probe="bt-episode-checkbox"]')`), 'bt-manage detail view')
+      await evaluate(`(() => {
+        window.dispatchEvent(new MouseEvent('mousedown', { button: 3, bubbles: true, cancelable: true }))
+        window.dispatchEvent(new MouseEvent('mouseup', { button: 3, bubbles: true, cancelable: true }))
+      })()`)
+      await waitFor(() => evaluate(`location.hash === '#/bt-manage' && !!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage mouse side back to home')
+      await evaluate(`(() => {
+        window.dispatchEvent(new MouseEvent('mousedown', { button: 4, bubbles: true, cancelable: true }))
+        window.dispatchEvent(new MouseEvent('mouseup', { button: 4, bubbles: true, cancelable: true }))
+      })()`)
+      await waitFor(() => evaluate(`location.hash === '#/bt-manage/probe-anime' && !!document.querySelector('[data-probe="bt-anime-detail"]')`), 'bt-manage mouse side forward to detail')
+      await evaluate(`document.querySelector('[data-probe="nav-bt-manage"]').click()`)
+      await waitFor(() => evaluate(`location.hash === '#/bt-manage' && !!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage sidebar click back to home')
+      await evaluate(`document.querySelector('[data-bt-anime-id="probe-anime"]').click()`)
+      await waitFor(() => evaluate(`location.hash === '#/bt-manage/probe-anime' && !!document.querySelector('[data-probe="bt-episode-checkbox"]')`), 'bt-manage re-enter detail')
       await evaluate(`document.querySelector('[data-probe="bt-episode-checkbox"]').click()`)
-      await waitFor(() => evaluate(`document.querySelector('[data-probe="bt-episode-checkbox"]').checked === true`), 'bt-manage episode checkbox')
+      await waitFor(() => evaluate(`(() => {
+        const el = document.querySelector('[data-probe="bt-episode-checkbox"]')
+        return el && el.getAttribute('role') === 'checkbox' && el.getAttribute('data-state') === 'checked' && el.getAttribute('aria-checked') === 'true' && getComputedStyle(el).color === 'rgb(255, 255, 255)'
+      })()`), 'bt-manage episode checkbox')
       await evaluate(`document.querySelector('#app').__vue_app__.config.globalProperties.$pinia._s.get('btManage').removeAnime('probe-anime')`)
-      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage back home')
+      await waitFor(() => evaluate(`location.hash === '#/bt-manage' && !!document.querySelector('[data-probe="bt-manage-home"]')`), 'bt-manage back home')
       // Verify seeding + clearing cookies (including dot-domain CF-style cookie) on dedicated AcgnX session.
       await evaluate(`window.api.clearSiteCookies('demo', 'acgnxAsia')`)
       console.log('OK bt-manage home, dialog, cover card, detail view and acgnx cookie clear')
+    }
+    if (route === 'settings') {
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="subtitle-test-input"]') && document.querySelectorAll('[data-rule-group]').length === 3`), 'subtitle settings')
+      assert.equal(await evaluate(`getComputedStyle(document.querySelector('[data-probe="subtitle-test-input"]')).fontFamily === getComputedStyle(document.body).fontFamily`), true)
+      assert.equal(await evaluate(`Array.from(document.querySelectorAll('[data-rule-group]')).every(btn => {
+        const spans = btn.querySelectorAll('div > div > span')
+        if (spans.length < 2) return false
+        const a = spans[0].getBoundingClientRect()
+        const b = spans[1].getBoundingClientRect()
+        return Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) <= 1.5
+      })`), true)
+      console.log('OK subtitle settings font inheritance and rule group alignment')
     }
     if (route === 'anibt-web-account') {
       assert.equal(await evaluate(`document.querySelector('#anibt-web-email').value`), 'test@example.invalid')

@@ -7,6 +7,7 @@ import type { PublishRecord, PublishSite } from '@shared/types.ts'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiButton from '@renderer/components/ui/UiButton.vue'
 import UiCard from '@renderer/components/ui/UiCard.vue'
+import UiCheckbox from '@renderer/components/ui/UiCheckbox.vue'
 import UiTooltip from '@renderer/components/ui/UiTooltip.vue'
 import { cn } from '@renderer/lib/utils.ts'
 
@@ -62,7 +63,7 @@ watch(
 
     <div v-if="record.mode === 'local' && expanded" class="mt-2 flex flex-col gap-1.5 border-t pt-2">
       <div v-for="result in record.siteResults" :key="result.site" class="flex min-h-8 items-center gap-2 rounded-md px-2 text-sm hover:bg-muted/50">
-        <input v-if="!result.ok" type="checkbox" class="h-4 w-4 accent-primary" :checked="selected.includes(result.site)" @change="toggleSite(result.site, ($event.target as HTMLInputElement).checked)" />
+        <UiCheckbox v-if="!result.ok" :model-value="selected.includes(result.site)" @update:model-value="(v) => toggleSite(result.site, v === true)" />
         <span class="w-24 shrink-0">{{ SITE_LABELS[result.site] }}</span>
         <a v-if="result.ok && result.url" :href="result.url" target="_blank" rel="noreferrer" class="flex min-w-0 items-center gap-1 text-primary hover:underline"><ExternalLink class="h-3.5 w-3.5 shrink-0" /><span class="truncate">{{ result.url }}</span></a>
         <span v-else-if="result.ok" class="text-green-600">{{ t('publish.success') }}</span>

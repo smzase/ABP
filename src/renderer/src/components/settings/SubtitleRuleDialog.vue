@@ -142,7 +142,6 @@ const TYPE_BADGE_CLASS: Record<SubtitleType, string> = {
         <UiLabel>{{ t('settings.ruleKeywordLabel') }}</UiLabel>
         <UiInput
           v-model="word"
-          class="font-mono"
           data-probe="subtitle-rule-word-input"
           :placeholder="t('settings.ruleKeywordPlaceholder')"
           @keydown.enter.prevent="submit"
@@ -243,7 +242,7 @@ const TYPE_BADGE_CLASS: Record<SubtitleType, string> = {
             @click="toggleLang(code)"
           >
             <span class="flex items-center gap-1.5">
-              <span class="font-mono font-semibold">{{ code }}</span>
+              <span class="font-semibold">{{ code }}</span>
               <span class="opacity-80">{{ t(`settings.langName.${code}`) }}</span>
             </span>
             <Check v-if="langs.includes(code)" class="h-3.5 w-3.5 shrink-0" />
@@ -255,7 +254,7 @@ const TYPE_BADGE_CLASS: Record<SubtitleType, string> = {
           <span
             v-for="code in extraLangs"
             :key="code"
-            class="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 font-mono text-xs font-medium text-primary"
+            class="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
           >
             {{ code }}
             <button
@@ -270,7 +269,7 @@ const TYPE_BADGE_CLASS: Record<SubtitleType, string> = {
           <div class="flex items-center gap-1.5">
             <UiInput
               v-model="customLang"
-              class="h-7 w-48 font-mono text-xs"
+              class="h-7 w-48 text-xs"
               :placeholder="t('settings.ruleCustomLangPlaceholder')"
               @keydown.enter.stop.prevent="addCustomLang"
             />
@@ -316,7 +315,7 @@ const TYPE_BADGE_CLASS: Record<SubtitleType, string> = {
           <span
             v-for="code in sortedLangs"
             :key="code"
-            class="rounded bg-secondary px-1.5 py-0.5 font-mono font-medium text-secondary-foreground"
+            class="rounded bg-secondary px-1.5 py-0.5 font-medium text-secondary-foreground"
           >
             {{ code }}
           </span>

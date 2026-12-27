@@ -52,6 +52,22 @@
 }
 
 @theme inline {
+  --font-sans: var(--app-font-family,
+    'Segoe UI',
+    'PingFang SC',
+    'Microsoft YaHei',
+    system-ui,
+    -apple-system,
+    sans-serif);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New',
+    var(--app-font-family,
+      'Segoe UI',
+      'PingFang SC',
+      'Microsoft YaHei',
+      system-ui,
+      -apple-system,
+      sans-serif),
+    monospace;
   --animate-fade-in: fade-in 150ms ease-out;
   --animate-fade-out: fade-out 120ms ease-in;
   --animate-pop-in: pop-in 150ms cubic-bezier(0.16, 1, 0.3, 1);

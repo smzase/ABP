@@ -27,6 +27,7 @@ import CachedCover from '@renderer/components/CachedCover.vue'
 import UiBadge from '@renderer/components/ui/UiBadge.vue'
 import UiButton from '@renderer/components/ui/UiButton.vue'
 import UiCard from '@renderer/components/ui/UiCard.vue'
+import UiCheckbox from '@renderer/components/ui/UiCheckbox.vue'
 import UiCollapsible from '@renderer/components/ui/UiCollapsible.vue'
 import UiInput from '@renderer/components/ui/UiInput.vue'
 import UiTooltip from '@renderer/components/ui/UiTooltip.vue'
@@ -344,7 +345,7 @@ async function removeAnime(): Promise<void> {
           <UiInput v-model="keyword" class="h-8 pl-8 text-xs" :placeholder="t('btManage.filterTorrentsPlaceholder')" />
         </div>
         <label class="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
-          <input v-model="showDeleted" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
+          <UiCheckbox v-model="showDeleted" />
           {{ t('btManage.showDeleted') }}
         </label>
         <div v-if="selectedActiveTorrents.length > 0" class="ml-auto flex items-center gap-2">
@@ -373,15 +374,12 @@ async function removeAnime(): Promise<void> {
         class="mb-2"
       >
         <template #leading>
-          <input
-            type="checkbox"
-            class="ml-1 h-4 w-4 shrink-0 cursor-pointer accent-primary disabled:cursor-not-allowed disabled:opacity-40"
+          <UiCheckbox
+            class="ml-1"
             data-probe="bt-episode-checkbox"
             :disabled="activeKeysInEpisode(ep.torrents).length === 0"
-            :checked="episodeCheckState(ep.torrents) === 'all'"
-            :indeterminate="episodeCheckState(ep.torrents) === 'some'"
-            @click.stop
-            @change="toggleEpisode(ep.torrents)"
+            :model-value="episodeCheckState(ep.torrents) === 'all' ? true : episodeCheckState(ep.torrents) === 'some' ? 'indeterminate' : false"
+            @update:model-value="toggleEpisode(ep.torrents)"
           />
         </template>
         <template #badge>
@@ -397,12 +395,11 @@ async function removeAnime(): Promise<void> {
             :data-torrent-key="torrent.key"
           >
             <div class="flex items-start gap-3">
-              <input
-                type="checkbox"
-                class="mt-1 h-4 w-4 shrink-0 accent-primary"
+              <UiCheckbox
+                class="mt-1"
                 :disabled="activeSitesOf(torrent).length === 0"
-                :checked="selectedKeys.has(torrent.key)"
-                @change="toggleKey(torrent.key)"
+                :model-value="selectedKeys.has(torrent.key)"
+                @update:model-value="toggleKey(torrent.key)"
               />
               <div class="min-w-0 flex-1">
                 <div class="select-text text-sm font-medium leading-snug break-all">

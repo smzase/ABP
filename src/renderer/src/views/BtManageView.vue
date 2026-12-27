@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -13,6 +14,7 @@ import {
 } from '@lucide/vue'
 import { useAppStore } from '@renderer/stores/app.ts'
 import { useBtManageStore } from '@renderer/stores/bt-manage.ts'
+import { events } from '@renderer/mygo.ts'
 import { confirm } from '@renderer/lib/confirm.ts'
 import { BT_MANAGE_SITES, type BtManagedAnime } from '@shared/types.ts'
 import { normalizeBtMatchText } from '@shared/bt-manage.ts'
@@ -34,6 +36,8 @@ import UiTooltip from '@renderer/components/ui/UiTooltip.vue'
  * - 支持一键删除所有站点特定种子或单独删除某一个站点
  */
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 const app = useAppStore()
 const btManage = useBtManageStore()
 
@@ -42,9 +46,115 @@ const editingAnime = ref<BtManagedAnime | null>(null)
 const keyword = ref('')
 const groupFilter = ref('__all__')
 
+const routeAnimeId = computed(() => {
+  if (route.name !== 'bt-manage') return ''
+  const raw = route.params.animeId
+  return typeof raw === 'string' ? raw : Array.isArray(raw) ? (raw[0] ?? '') : ''
+})
+
+watch(routeAnimeId, id => {
+  btManage.selectedAnimeId = id || null
+}, { immediate: true })
+
 const selectedAnime = computed(() =>
-  app.data.btManagedAnimes.find(item => item.id === btManage.selectedAnimeId)
+  routeAnimeId.value ? app.data.btManagedAnimes.find(item => item.id === routeAnimeId.value) : undefined
 )
+
+watch([() => app.loaded, routeAnimeId, selectedAnime], ([loaded, id, anime]) => {
+  if (loaded && route.name === 'bt-manage' && id && !anime) {
+    void router.replace({ name: 'bt-manage', params: { animeId: '' } })
+  }
+})
+
+let leavingDetailId: string | null = null
+watch(() => route.fullPath, () => {
+  leavingDetailId = null
+})
+
+function hasOpenDialog(): boolean {
+  return !!document.querySelector('[role="dialog"], [role="alertdialog"]')
+}
+
+function openAnime(animeId: string): void {
+  btManage.selectedAnimeId = animeId
+  void router.push({ name: 'bt-manage', params: { animeId } })
+}
+
+function goBackToHome(): void {
+  const currentId = routeAnimeId.value
+  if (!currentId || leavingDetailId === currentId) return
+  leavingDetailId = currentId
+  btManage.selectedAnimeId = null
+  const backPath = window.history.state?.back
+  if (backPath === '/bt-manage') {
+    router.back()
+  } else {
+    void router.push({ name: 'bt-manage', params: { animeId: '' } })
+  }
+}
+
+function canGoForwardToDetail(): boolean {
+  const forwardPath = window.history.state?.forward
+  return typeof forwardPath === 'string' && forwardPath.startsWith('/bt-manage/')
+}
+
+function goForwardToDetail(): void {
+  if (route.name !== 'bt-manage' || routeAnimeId.value || hasOpenDialog() || !canGoForwardToDetail()) return
+  router.forward()
+}
+
+function onMouseNavDown(e: MouseEvent): void {
+  if (route.name !== 'bt-manage' || hasOpenDialog()) return
+  if (e.button === 3 && selectedAnime.value) {
+    e.preventDefault()
+  } else if (e.button === 4 && !selectedAnime.value && canGoForwardToDetail()) {
+    e.preventDefault()
+  }
+}
+
+function onMouseNavUp(e: MouseEvent): void {
+  if (route.name !== 'bt-manage' || hasOpenDialog()) return
+  if (e.button === 3 && selectedAnime.value) {
+    e.preventDefault()
+    goBackToHome()
+  } else if (e.button === 4 && !selectedAnime.value && canGoForwardToDetail()) {
+    e.preventDefault()
+    goForwardToDetail()
+  }
+}
+
+function onKeyNav(e: KeyboardEvent): void {
+  if (route.name !== 'bt-manage' || hasOpenDialog()) return
+  const editable = !!(e.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]')
+  const altNav = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !editable
+  if ((e.key === 'BrowserBack' || (altNav && e.key === 'ArrowLeft')) && selectedAnime.value) {
+    e.preventDefault()
+    goBackToHome()
+  } else if ((e.key === 'BrowserForward' || (altNav && e.key === 'ArrowRight')) && !selectedAnime.value && canGoForwardToDetail()) {
+    e.preventDefault()
+    goForwardToDetail()
+  }
+}
+
+let offNavHistory: (() => void) | null = null
+onMounted(() => {
+  window.addEventListener('mousedown', onMouseNavDown, true)
+  window.addEventListener('mouseup', onMouseNavUp, true)
+  window.addEventListener('keydown', onKeyNav)
+  offNavHistory = events.navHistory.on(dir => {
+    if (route.name !== 'bt-manage' || hasOpenDialog()) return
+    if (dir === 'back' && selectedAnime.value) goBackToHome()
+    else if (dir === 'forward' && !selectedAnime.value) goForwardToDetail()
+  })
+})
+
+onUnmounted(() => {
+  window.removeEventListener('mousedown', onMouseNavDown, true)
+  window.removeEventListener('mouseup', onMouseNavUp, true)
+  window.removeEventListener('keydown', onKeyNav)
+  offNavHistory?.()
+  offNavHistory = null
+})
 
 const filteredAnimes = computed(() => {
   const q = normalizeBtMatchText(keyword.value)
@@ -116,7 +226,7 @@ async function removeAnime(anime: BtManagedAnime): Promise<void> {
 }
 
 function onDialogSaved(animeId: string): void {
-  if (!editingAnime.value) btManage.selectedAnimeId = animeId
+  if (!editingAnime.value) openAnime(animeId)
 }
 
 const autoRefreshLabel = computed(() => {
@@ -131,7 +241,7 @@ const autoRefreshLabel = computed(() => {
   <BtAnimeDetail
     v-if="selectedAnime"
     :anime-id="selectedAnime.id"
-    @back="btManage.selectedAnimeId = null"
+    @back="goBackToHome"
   />
 
   <div v-else class="flex h-full flex-col" data-probe="bt-manage-home">
@@ -191,7 +301,7 @@ const autoRefreshLabel = computed(() => {
           :key="anime.id"
           class="group flex cursor-pointer select-none flex-col overflow-hidden transition-all hover:border-primary/50 hover:shadow-md"
           :data-bt-anime-id="anime.id"
-          @click="btManage.selectedAnimeId = anime.id"
+          @click="openAnime(anime.id)"
         >
           <!-- 番剧封面 -->
           <div class="relative aspect-[3/4] w-full overflow-hidden bg-muted/40">

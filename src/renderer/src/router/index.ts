@@ -16,7 +16,7 @@ export const router = createRouter({
     { path: '/accounts', name: 'accounts', component: () => import('../views/AccountsView.vue') },
     { path: '/records', name: 'records', component: () => import('../views/RecordsView.vue') },
     {
-      path: '/bt-manage',
+      path: '/bt-manage/:animeId?',
       name: 'bt-manage',
       component: () => import('../views/BtManageView.vue'),
       meta: { keepAlive: true }

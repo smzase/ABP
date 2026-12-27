@@ -203,4 +203,5 @@ export const events = {
   menuMessage: event<Record<string, unknown>>("menuMessage"),
   closing: event<boolean>("closing"),
   dropped: event<Drop>("dropped"),
+  navHistory: event<string>("navHistory"),
 } as const;
