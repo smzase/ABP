@@ -28,6 +28,7 @@ const SECTIONS: Array<{ key: Section; icon: typeof Captions; labelKey: string }>
       <button
         v-for="s in SECTIONS"
         :key="s.key"
+        :data-settings-section="s.key"
         class="mb-1 flex w-full cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm transition-colors"
         :class="
           cn(

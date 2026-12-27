@@ -31,7 +31,10 @@ const REFRESH_PRESETS = [
 
 const refreshMinutesText = ref(String(app.data.settings.btManageAutoRefreshMinutes))
 watch(() => app.data.settings.btManageAutoRefreshMinutes, value => {
-  if (Number(refreshMinutesText.value) !== value) refreshMinutesText.value = String(value)
+  const trimmed = refreshMinutesText.value.trim()
+  if (!/^\d+$/.test(trimmed) || Number(trimmed) !== value) {
+    refreshMinutesText.value = String(value)
+  }
 })
 
 function setRefreshMinutes(minutes: number): void {
@@ -40,20 +43,24 @@ function setRefreshMinutes(minutes: number): void {
   refreshMinutesText.value = String(clamped)
 }
 
-function onRefreshInput(value: string): void {
-  refreshMinutesText.value = value
-  const trimmed = value.trim()
-  if (trimmed === '') return
+function onRefreshInput(value: string | number): void {
+  const text = String(value ?? '')
+  refreshMinutesText.value = text
+  const trimmed = text.trim()
+  if (!/^\d+$/.test(trimmed)) return
   const parsed = Number(trimmed)
-  if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 10080) {
-    app.data.settings.btManageAutoRefreshMinutes = Math.floor(parsed)
+  if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 10080) {
+    app.data.settings.btManageAutoRefreshMinutes = parsed
   }
 }
 
 function normalizeRefreshInput(): void {
-  const parsed = Number(refreshMinutesText.value.trim())
-  if (!Number.isFinite(parsed) || parsed < 0) setRefreshMinutes(60)
-  else setRefreshMinutes(parsed)
+  const trimmed = refreshMinutesText.value.trim()
+  if (!/^\d+$/.test(trimmed)) {
+    refreshMinutesText.value = String(app.data.settings.btManageAutoRefreshMinutes)
+    return
+  }
+  setRefreshMinutes(Number(trimmed))
 }
 
 async function loadFonts(): Promise<void> {
@@ -141,13 +148,13 @@ async function changeDirectory(): Promise<void> {
       <div class="flex items-center gap-2">
         <UiInput
           :model-value="refreshMinutesText"
-          type="number"
-          min="0"
-          max="10080"
+          inputmode="numeric"
+          placeholder="60"
           class="w-32"
           data-probe="bt-manage-refresh-minutes"
           @update:model-value="onRefreshInput"
           @blur="normalizeRefreshInput"
+          @keydown.enter="normalizeRefreshInput"
         />
         <span class="text-sm text-muted-foreground">{{ t('settings.btManageRefreshUnit') }}</span>
       </div>

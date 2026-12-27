@@ -253,6 +253,17 @@ async function run() {
         return Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) <= 1.5
       })`), true)
       console.log('OK subtitle settings font inheritance and rule group alignment')
+      await evaluate(`document.querySelector('[data-settings-section="other"]').click()`)
+      await waitFor(() => evaluate(`!!document.querySelector('[data-probe="bt-manage-refresh-minutes"]')`), 'other settings')
+      await evaluate(`(() => {
+        const el = document.querySelector('[data-probe="bt-manage-refresh-minutes"]')
+        el.value = '45'
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        el.dispatchEvent(new Event('blur'))
+      })()`)
+      await waitFor(async () => JSON.parse(await readFile(config, 'utf8')).settings.btManageAutoRefreshMinutes === 45, 'bt-manage refresh minutes autosave')
+      assert.equal(await evaluate(`document.querySelector('[data-probe="bt-manage-refresh-minutes"]').value`), '45')
+      console.log('OK bt-manage refresh minutes input and persistence')
     }
     if (route === 'anibt-web-account') {
       assert.equal(await evaluate(`document.querySelector('#anibt-web-email').value`), 'test@example.invalid')
