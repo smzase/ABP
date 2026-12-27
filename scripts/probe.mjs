@@ -88,8 +88,11 @@ async function run() {
   assert.match(await readFile(join(directory, 'abp-crash.log'), 'utf8'), /boot: disableGPU=(true|false) platform=windows/)
   assert.equal(await evaluate('window.api.listFonts().then(names => names.length > 0)'), true)
   assert.equal(await evaluate('innerWidth >= 940 && innerHeight >= 560'), true)
+  const cookieNames = () => evaluate(`window.api.checkAnibtWeb().then(res => res.cookies.map(item => item.name))`)
   if (fresh) {
     await waitFor(() => evaluate(`!!document.querySelector('main .border-dashed')`), 'empty queue')
+    // The sidebar can render before the empty session is cleared and its locale is set.
+    assert.ok((await cookieNames()).includes('PARAGLIDE_LOCALE'))
     await evaluate(`setTimeout(() => window.api.closeWindow(), 20)`)
     await Promise.race([exited, sleep(8000, null, { ref: false }).then(() => { throw new Error('Close timeout') })])
     const saved = JSON.parse(await readFile(config, 'utf8'))
@@ -102,7 +105,6 @@ async function run() {
     console.log('OK fresh profile, defaults and shutdown')
     return
   }
-  const cookieNames = () => evaluate(`window.api.checkAnibtWeb().then(res => res.cookies.map(item => item.name))`)
   assert.ok((await cookieNames()).includes('abp-probe'))
   assert.ok(!(await cookieNames()).includes('__Secure-stale'))
   const info = 'd6:lengthi123e4:name8:test.mkve'

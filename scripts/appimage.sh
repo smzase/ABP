@@ -28,7 +28,8 @@ ln -s anibt-publish AppDir/AppRun
 ln -s anibt-publish.png AppDir/.DirIcon
 curl --fail --location --retry 3 --output runtime "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$(uname -m)"
 printf '%s  runtime\n' "$digest" | sha256sum --check
-mksquashfs AppDir payload -noappend -all-root -comp xz -no-progress
+# The pinned Type 2 runtimes support zlib and zstd only.
+mksquashfs AppDir payload -noappend -all-root -comp zstd -no-progress
 cat runtime payload > "$name"
 chmod 755 "$name"
 "./$name" --appimage-extract > /dev/null

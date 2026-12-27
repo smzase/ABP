@@ -161,6 +161,11 @@ func (jar *browserJar) list() ([]Cookie, error) {
 }
 
 func (jar *browserJar) clearCookies() error {
+	// ARM64 WebView2 的 ClearBrowsingData 可能失效或卡住，改用 DeleteAllCookies。
+	// https://github.com/MicrosoftEdge/WebView2Feedback/issues/5769
+	if runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
+		return jar.session.Cookies.Clear()
+	}
 	if err := jar.session.ClearData(mygo.SiteDataCookies); err == nil {
 		return nil
 	}
@@ -336,7 +341,7 @@ func (network *Network) Logout(ctx context.Context, all bool) error {
 	if response.Status/100 != 2 {
 		return fmt.Errorf("退出失败（HTTP %d），可使用清除 Cookie 在本机退出", response.Status)
 	}
-	return jar.session.ClearData(mygo.SiteDataCookies)
+	return jar.clearCookies()
 }
 
 func (network *Network) SessionRequest(ctx context.Context, group, site, action string, account Account, value string) (Reply, error) {
